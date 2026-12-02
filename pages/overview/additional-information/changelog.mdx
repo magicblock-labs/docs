@@ -18,6 +18,14 @@ rss: true
   - Write links as full public URLs or docs paths, never links to private repos.
 */}
 
+<Update label="2026-12-02 (2)" id="sdk-0-18-1-hydra-cranks" description="SDK 0.18.1: Hydra crank caller verification and deprecation of Magic Program cranks" tags={["SDK", "Cranks"]}>
+  `ephemeral-rollups-sdk` `0.18.1` (and `ephemeral-rollups-pinocchio`) adds built-in caller verification for Hydra cranks and deprecates legacy Magic Program cranks.
+
+  - Added `require_hydra_crank`, `hydra_crank_caller`, `find_ephemeral_crank_pda`, and `find_base_crank_pda` under `crank::hydra` to authenticate scheduled instructions via the instructions sysvar
+  - Deprecated legacy Magic Program cranks (`MagicBlockInstruction::ScheduleTask`, `ScheduleCrankCpi`, `CancelCrankCpi`, and `crank_signer_pda`) in favor of Hydra cranks
+  - Updated the [Cranks implementation guide](/pages/tools/crank/implementation) and the [`crank-counter/anchor` example](https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor) to use Hydra cranks and `require_hydra_crank`
+</Update>
+
 <Update label="2026-12-02" id="2026-12-02" description="The MagicBlock changelog is live" tags={["Docs"]}>
   New features, guides, and improvements now get announced here.
 

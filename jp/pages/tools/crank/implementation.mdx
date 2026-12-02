@@ -1,50 +1,143 @@
 ---
 title: "実装"
-description: "MagicBlock Ephemeral Rollups を使って Solana program に cranks を実装する方法を学ぶ"
+description: "SDK 0.18.1 で Ephemeral Rollup 上に Hydra crank を作成し、require_hydra_crank で呼び出し元を検証する。"
 ---
 
 ## 概要
 
-このガイドでは、Anchor フレームワークと **MagicBlock の Ephemeral Rollups（ER）** を使って cranks を実装する方法を説明します。流れは次のとおりです。
+このガイドでは、[Hydra](https://github.com/magicblock-labs/hydra) crank と `ephemeral-rollups-sdk` `0.18.1` を使って **MagicBlock Ephemeral Rollup（ER）** 上に定期命令をスケジュールする方法を説明します。手順は [`crank-counter/anchor`](https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor) に沿っています。
 
-1. Solana base layer 上で counter を初期化する
-2. 高速実行のため counter account を Ephemeral Rollup に delegate する
-3. counter を自動 increment する crank task を schedule する
-4. 指定間隔で crank を自動実行する
-5. 完了後に account を undelegate して Solana base layer に戻す
+1. Solana 上で counter を初期化し、crank のエフェメラルレントを負担するための lamports を補充する
+2. counter アカウントを Ephemeral Rollup に委任する
+3. スロット間隔で `increment` を呼ぶ Hydra ephemeral crank を作成し、そのアドレスを counter に保存する
+4. `increment` 内で `require_hydra_crank` により呼び出し元を検証し、直接呼び出しを拒否する
+5. 完了後に counter を Solana へコミットして委任解除する
 
 ## 実行フロー
 
+```text
+1. ユーザーが Solana ベースレイヤーで initialize() を呼ぶ
+   └─> Counter PDA を作成し、crank のエフェメラルレント分の lamports を補充
+
+2. ユーザーが Solana ベースレイヤーで delegate() を呼ぶ
+   └─> Counter アカウントを Ephemeral Rollup に委任
+
+3. ユーザーが Ephemeral Rollup で schedule_increment() を呼ぶ
+   └─> Hydra ephemeral プログラム (eHyd5BU8...) へ CPI
+       └─> crank PDA [b"crank", counter, seed] を作成:
+           - start_slot: current_slot + interval_slots
+           - interval_slots: N
+           - remaining: 3
+           - scheduled: [increment(counter, instructions_sysvar)]
+   └─> crank PDA を counter.crank に保存
+
+4. パブリック cranker が期限到来時に crank を 3 回トリガー:
+   └─> トランザクション: [Hydra::Trigger(crank), increment(counter, instructions_sysvar)]
+   └─> increment() が require_hydra_crank(..., &counter.crank, 0) を検証
+   └─> 実行 1..3: count = 1, 2, 3
+
+5. ユーザーが Ephemeral Rollup で undelegate() を呼ぶ
+   └─> 変更をコミットし、Counter を Solana ベースレイヤーへ戻す
 ```
-1. User が Solana base layer 上で `initialize()` を呼び出す
-   └─> `count = 0` の Counter PDA を作成
 
-2. User が Solana base layer 上で `delegate()` を呼び出す
-   └─> Counter account を Ephemeral Rollup に移動
+## 依存関係
 
-3. User が Ephemeral Rollup 上で `schedule_increment()` を呼び出す
-   └─> MagicBlock program へ CPI
-       └─> 次の内容で task を schedule:
-           - task_id: 1
-           - interval: 100ms
-           - iterations: 3
-           - instruction: increment()
+`ephemeral-rollups-sdk` `0.18.1`（以降）で `crank` feature を有効にし、`ScheduledIx`、`SchedMeta`、アカウントサイズ計算のために `hydra-api` を追加します。Native/Pinocchio プログラムでは `ephemeral-rollups-pinocchio` の同じ `crank::hydra` API を利用できます。
 
-4. MagicBlock が `increment()` を 3 回自動実行:
-   └─> 実行 1: `count = 1`（T+0ms）
-   └─> 実行 2: `count = 2`（T+100ms）
-   └─> 実行 3: `count = 3`（T+200ms）
-
-5. User が Ephemeral Rollup 上で `undelegate()` を呼び出す
-   └─> 変更を commit し、Counter を Solana base layer に戻す
+```toml
+[dependencies]
+ephemeral-rollups-sdk = { version = "0.18.1", features = ["anchor", "crank"] }
+hydra-api = "0.2"
 ```
-## コアコンポーネント
 
-### スケジュール対象の関数
-たとえば、counter に対して次のような単純な increment instruction を schedule したいとします。
+```rust
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::sysvar::SysvarId;
+use anchor_lang::system_program::{transfer, Transfer};
+use ephemeral_rollups_sdk::consts::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
+use ephemeral_rollups_sdk::crank::hydra::{
+    ephemeral as hydra_cpi, find_ephemeral_crank_pda, require_hydra_crank, CreateArgs,
+};
+use ephemeral_rollups_sdk::ephemeral_accounts::rent as ephemeral_rent;
+use hydra_api::instruction::{SchedMeta, ScheduledIx};
+use hydra_api::state::{crank_account_size, region_len_for};
+```
+
+## 主要コンポーネント
+
+### スケジュール命令ヘルパーとレント計算
+
+スケジュール命令のアカウントメタとシリアライズ済みデータを 1 つのヘルパーにまとめることで、`initialize` で正確なエフェメラルレントを計算し、`schedule_increment` で同じ構成を再利用できます。
+
+```rust
+fn scheduled_increment(counter: &Pubkey) -> ([SchedMeta; 2], Vec<u8>) {
+    (
+        [
+            SchedMeta::writable(counter.to_bytes()),
+            SchedMeta::readonly(Instructions::id().to_bytes()),
+        ],
+        anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
+    )
+}
+
+fn crank_rent(metas: &[SchedMeta], data: &[u8]) -> u64 {
+    ephemeral_rent(crank_account_size(region_len_for(metas.len(), data.len())) as u32)
+}
+```
+
+<Warning>
+  Hydra はスケジュール済み命令内の signer meta をすべて拒否します。また crank PDA 自体をスケジュール済み命令のアカウントに含めないでください。`Trigger` が crank アカウントを書き込み可能にするため、Hydra の命令一致検証が失敗します。代わりに instructions sysvar（`Instructions::id()`）を読み取り専用アカウントとして渡します。
+</Warning>
+
+### `initialize` でスポンサーに事前入金する
+
+ER では、委任されたプログラム PDA（ここでは `counter`）が自身の lamports から crank のエフェメラルレントを支払います。委任前に Solana 上で `counter` に自身のレント免除最低額と crank のエフェメラルレントの合計を補充します。
+
+```rust
+pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
+    let counter_info = ctx.accounts.counter.to_account_info();
+    let (metas, data) = scheduled_increment(&counter_info.key());
+    let needed =
+        Rent::get()?.minimum_balance(counter_info.data_len()) + crank_rent(&metas, &data);
+    let missing = needed.saturating_sub(counter_info.lamports());
+    if missing > 0 {
+        transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                Transfer {
+                    from: ctx.accounts.user.to_account_info(),
+                    to: counter_info,
+                },
+            ),
+            missing,
+        )?;
+    }
+
+    let counter = &mut ctx.accounts.counter;
+    counter.count = 0;
+    counter.crank = Pubkey::default();
+    Ok(())
+}
+```
+
+### スケジュール対象ハンドラで呼び出し元を検証する
+
+Hydra crank は誰でもパーミッションレスに作成できるため、特権ハンドラは直前の `Trigger` 命令が自分のプログラムが作成した crank に属することを検証する必要があります。`require_hydra_crank` は以下を確認します。
+
+- 渡されたアカウントが Solana の instructions sysvar であること
+- 現在の命令がトップレベル実行（CPI 経由でない）であること
+- 現在の命令の `position + 1` 個前の命令が Hydra `Trigger` であること
+- その `Trigger` の先頭アカウントが `expected_crank` と一致すること
 
 ```rust
 pub fn increment(ctx: Context<Increment>) -> Result<()> {
+    // `0` = crank 内の先頭スケジュール命令
+    require_hydra_crank(
+        &ctx.accounts.instructions_sysvar.to_account_info(),
+        &ctx.accounts.counter.crank,
+        0,
+    )?;
+
     let counter = &mut ctx.accounts.counter;
     counter.count += 1;
     if counter.count > 1000 {
@@ -55,87 +148,120 @@ pub fn increment(ctx: Context<Increment>) -> Result<()> {
 }
 ```
 
+`increment` の直接呼び出し、CPI 経由の呼び出し、crank のスケジュール済みリスト末尾への命令追加はいずれも `IncorrectAuthority` で失敗します。複数命令をスケジュールする場合は、そのハンドラの `scheduled` 内における 0 始まりのインデックスを `position` に渡します。
 
-### Increment をスケジュールする関数
+### Hydra crank を作成する
 
-crank scheduling の中心となるロジックは次のとおりです。
-
-```rust
-pub fn schedule_increment(ctx: Context<ScheduleIncrement>, args: ScheduleIncrementArgs) -> Result<()> {
-    let increment_ix = Instruction {
-        program_id: crate::ID,
-        accounts: vec![AccountMeta::new(ctx.accounts.counter.key(), false)],
-         // Defining the instruction to call.
-        data: anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
-    };
-    
-    let ix_data = bincode::serialize(&MagicBlockInstruction::ScheduleTask(
-        ScheduleTaskArgs {
-            task_id: args.task_id,
-            execution_interval_millis: args.execution_interval_millis,
-            iterations: args.iterations,
-            instructions: vec![increment_ix],
-        },
-    ))
-    .map_err(|err| {
-        msg!("ERROR: failed to serialize args {:?}", err);
-        ProgramError::InvalidArgument
-    })?;
-
-    let schedule_ix = Instruction::new_with_bytes(
-        MAGIC_PROGRAM_ID,
-        &ix_data,
-        vec![
-            AccountMeta::new(ctx.accounts.payer.key(), true),
-            AccountMeta::new(ctx.accounts.counter.key(), false),
-        ],
-    );
-    
-    invoke_signed(
-        &schedule_ix,
-        &[
-            ctx.accounts.payer.to_account_info(),
-            ctx.accounts.counter.to_account_info(),
-        ],
-        &[],
-    )?;
-    
-    Ok(())
-}
-```
-
-**Key Points:**
-- counter を increment する instruction を作成する
-- それを MagicBlock 向けの `ScheduleTask` instruction に serialize する
-- CPI（Cross-Program Invocation）で MagicBlock program を呼び出す
-- 実際の scheduling と execution は MagicBlock program が担当する
-
-### スケジュール引数
+`find_ephemeral_crank_pda` でスポンサーに紐づく crank PDA（`[b"crank", counter, seed]`）を導出し、counter PDA の署名シードで `hydra_cpi::create` を実行して crank アドレスを `counter` に保存します。
 
 ```rust
 #[derive(AnchorSerialize, AnchorDeserialize)]
 pub struct ScheduleIncrementArgs {
-    pub task_id: u64,                      // task の一意識別子
-    pub execution_interval_millis: u64,    // 実行間隔（ミリ秒）
-    pub iterations: u64,                   // 実行回数
+    /// 任意の crank seed: crank PDA は [b"crank", counter, seed]
+    pub seed: [u8; 32],
+    /// 実行間隔となる Ephemeral Rollup スロット数
+    pub interval_slots: u64,
+    /// 実行回数（0 = 無制限）
+    pub iterations: u64,
+}
+
+pub fn schedule_increment(
+    ctx: Context<ScheduleIncrement>,
+    args: ScheduleIncrementArgs,
+) -> Result<()> {
+    let seed = args.seed;
+    let (expected_crank, _) =
+        find_ephemeral_crank_pda(&ctx.accounts.counter.key().to_bytes(), &seed);
+    require_keys_eq!(
+        ctx.accounts.crank.key(),
+        Pubkey::new_from_array(expected_crank.to_bytes()),
+        ErrorCode::ConstraintSeeds
+    );
+
+    let (increment_metas, increment_data) = scheduled_increment(&ctx.accounts.counter.key());
+
+    hydra_cpi::create(
+        &ctx.accounts.counter.to_account_info(),
+        &ctx.accounts.crank.to_account_info(),
+        &ctx.accounts.vault.to_account_info(),
+        &ctx.accounts.magic_program.to_account_info(),
+        &CreateArgs {
+            seed,
+            // crank をキャンセルできる authority
+            authority: ctx.accounts.payer.key().to_bytes(),
+            // 1 間隔後のスロットから開始。過去スロットを指定すると連続実行される
+            start_slot: Clock::get()?.slot + args.interval_slots,
+            interval_slots: args.interval_slots,
+            remaining: args.iterations,
+            priority_tip: 0,
+            cu_limit: 0,
+            scheduled: &[ScheduledIx {
+                program_id: crate::ID.to_bytes(),
+                metas: &increment_metas,
+                data: &increment_data,
+            }],
+        },
+        &[&[COUNTER_SEED, &[ctx.bumps.counter]]],
+    )?;
+
+    ctx.accounts.counter.crank = ctx.accounts.crank.key();
+    Ok(())
 }
 ```
-### ScheduleIncrement の Context
+
+<Note>
+  `start_slot` は必ず ER 上の `Clock::get()?.slot` を基準に設定してください（例: `Clock::get()?.slot + args.interval_slots`）。`start_slot` は相対遅延ではなく絶対スロット番号であり、`0` を渡すと作成直後から期限切れ扱いになります。
+</Note>
+
+### アカウントコンテキストと状態
 
 ```rust
+#[account]
+#[derive(InitSpace)]
+pub struct Counter {
+    pub count: u64,
+    /// `increment` の呼び出しを許可する Hydra crank
+    pub crank: Pubkey,
+}
+
+#[derive(Accounts)]
+pub struct Increment<'info> {
+    #[account(mut, seeds = [COUNTER_SEED], bump)]
+    pub counter: Account<'info, Counter>,
+    /// CHECK: Hydra crank 呼び出し元を検証する instructions sysvar
+    #[account(address = Instructions::id())]
+    pub instructions_sysvar: UncheckedAccount<'info>,
+}
+
 #[derive(Accounts)]
 pub struct ScheduleIncrement<'info> {
-    /// CHECK: used for CPI
-    #[account()]
-    pub magic_program: AccountInfo<'info>,
-    #[account(mut)]
     pub payer: Signer<'info>,
-    /// CHECK: Passed to CPI - using AccountInfo to avoid Anchor re-serializing stale data after CPI
+    /// 委任済み counter。crank のエフェメラルレントを負担する
     #[account(mut, seeds = [COUNTER_SEED], bump)]
-    pub counter: AccountInfo<'info>,
-    /// CHECK: used for CPI
-    pub program: AccountInfo<'info>,
+    pub counter: Account<'info, Counter>,
+    /// CHECK: Hydra crank PDA [b"crank", counter, seed]（ハンドラ内で検証）
+    #[account(mut)]
+    pub crank: UncheckedAccount<'info>,
+    /// CHECK: エフェメラルレント vault
+    #[account(mut, address = EPHEMERAL_VAULT_ID)]
+    pub vault: UncheckedAccount<'info>,
+    /// CHECK: Magic program
+    #[account(address = MAGIC_PROGRAM_ID)]
+    pub magic_program: UncheckedAccount<'info>,
+    /// CHECK: CPI 対象の Hydra ephemeral プログラム
+    #[account(address = hydra_api::ephemeral::ID)]
+    pub hydra_program: UncheckedAccount<'info>,
 }
 ```
 
-**重要**: CPI 呼び出し後に Anchor が古いデータを再 serialize しないよう、`Account<Counter>` ではなく `AccountInfo` を使っています。
+全回数の実行前に crank をキャンセルする場合は、`CreateArgs` に設定した `authority` の署名で `ephemeral_rollups_sdk::crank::hydra::ephemeral::cancel` を呼び出します。
+
+## Crank のテストと実行
+
+- **Devnet / Mainnet ER**: MagicBlock がパブリック cranker を運用しており、期限が来た ER crank を自動で実行します。
+- **ローカル環境**: validator 2.0 では `mb-stack --cranker`（`MB_STACK_CRANKER_KEYPAIR` に ER 上で資金のあるキーペアを設定）を使うか、`@magicblock-labs/hydra-cranker-<platform> --ephemeral` を起動します。
+- **インプロセステスト（MagicSVM）**: [`crank-counter/anchor/tests-magicsvm-rs`](https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor/tests-magicsvm-rs) のように Hydra ephemeral プログラムの fixture を読み込み、`[Trigger, scheduled_ix]` トランザクションを送信して正常実行と不正呼び出し拒否をテストします。
+
+<Note>
+  **従来の Magic Program cranks からの移行:** `MagicBlockInstruction::ScheduleTask`、`ScheduleCrankCpi`、`CancelCrankCpi`、`crank_signer_pda`（`b"crank-executor"`）は SDK `0.18.1` で非推奨になりました。`ScheduleCrankCpi` を `crank::hydra::ephemeral::create` に置き換え、スケジュール命令から signer meta を削除し、`Instructions::id()` を読み取り専用で渡して、crank signer 検証を `require_hydra_crank` に置き換えてください。
+</Note>

@@ -24,7 +24,7 @@ MagicBlock Dev Skill 是一个 AI 开发 skill,将 MagicBlock 专属模式打包
 - Solana 账户的委托与解除委托
 - Solana + MagicBlock 的双连接架构
 - 高性能、低延迟交易流程
-- 用于定时自动交易的 Cranks
+- 用于定时自动交易的 Hydra cranks
 - 用于可证明随机性的 VRF
 - Magic Actions —— 与 ER commit 原子绑定的基础层指令
 - 通过 `lamportsDelegatedTransferIx` 为委托账户充值 lamports
@@ -110,7 +110,7 @@ Cursor、Windsurf、Cline、Continue 和 `AGENTS.md` 这些单文件目标由 `d
 ```text
 Add delegation hooks to my player account
 Change my roll_dice function to use VRF
-Set up a crank that updates game state every 100ms
+Set up a Hydra crank that updates game state every 10 slots
 Add a Magic Action that updates my onchain leaderboard after every commit
 Top up my delegated fee payer with lamports
 Build a private USDC transfer flow using the Payments API
