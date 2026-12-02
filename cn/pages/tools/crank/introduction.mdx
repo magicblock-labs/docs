@@ -1,27 +1,27 @@
 ---
 title: "介绍"
-description: "按时间自动执行链上指令"
+description: "通过 Hydra cranks 在 Ephemeral Rollup 中按固定 slot 计划运行 Solana 指令。"
 ---
 
 ## 什么是 Cranks？
 
-Cranks（计划任务）能够让链上指令按照预定时间**自动执行**，无需用户手动参与。在传统区块链系统中，每个操作都需要用户签名并提交交易，这限制了自动化能力。
+Cranks 允许 Solana 程序在不要求用户为每次触发签名的情况下，按计划周期性执行指令。在 MagicBlock Ephemeral Rollups（ER）上，cranks 通过 MagicBlock 的无许可 crank 程序 [Hydra](https://github.com/magicblock-labs/hydra) 运行。
 
-借助 MagicBlock 的 Ephemeral Rollups，你可以安排任务按固定间隔自动执行，为 Solana 程序带来强大的自动化能力。
+程序在 ER 上创建一个 Hydra crank 账户，写入 slot 调度计划和要执行的指令。当 crank 到期时，cranker 会在同一笔交易中先提交顶层 Hydra `Trigger` 指令，再紧随提交计划指令。MagicBlock 为 ER cranks 运营公共 cranker，你也可以自行运行 `hydra-cranker`。
 
 ## 核心优势
 
-- **自动执行**：程序可以按预定间隔执行指令，无需用户交互
-- **成本效率**：减少对链下 cron 任务或监控服务的依赖
-- **去中心化**：执行发生在链上，保留无需信任的保障
-- **可靠性**：计划任务会在区块链共识机制内可靠执行
+- **自动执行**：程序按 slot 计划自动执行周期性指令，无需用户每次签名
+- **可验证调用方**：计划指令可通过 `require_hydra_crank` 读取 instructions sysvar，验证调用来自你自己的 crank
+- **无许可触发**：任何 cranker（包括 MagicBlock 公共 cranker 或你自建的 cranker）都可触发到期 crank，Hydra 会按存储模板逐字节校验后续指令
+- **零手续费 ER 执行**：cranks 在 ER 上以 rollup 速度运行，并在 commit 或 undelegate 时结算回 Solana
 
 ## 使用场景
 
-- **周期性状态更新**：更新价格、清理过期数据或刷新游戏状态
-- **自动化工作流**：定期付款、归属计划或订阅续费
-- **游戏机制**：周期性奖励、限时活动或自动推进游戏进程
-- **DeFi 操作**：投资组合再平衡、清算检查或收益复投
+- **周期性状态更新**：刷新游戏状态、清理过期条目或推进对局计时器
+- **自动化工作流**：定期付款、归属释放或订阅续费
+- **游戏机制**：世界 tick、周期性奖励或定时回合切换
+- **DeFi 操作**：到期检查、清算检查或周期性结算
 
 <CardGroup cols={2}>
   <Card
@@ -30,7 +30,7 @@ Cranks（计划任务）能够让链上指令按照预定时间**自动执行**�
     href="/cn/pages/tools/crank/implementation"
     iconType="duotone"
   >
-    了解如何在程序中实现 crank
+    在 Anchor 程序中创建 Hydra crank 并验证调用方
   </Card>
   <Card
     title="代码示例"
@@ -38,22 +38,18 @@ Cranks（计划任务）能够让链上指令按照预定时间**自动执行**�
     href="https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor"
     iconType="duotone"
   >
-    查看我们的 GitHub 仓库
+    在 GitHub 查看可运行的 Anchor 程序与 MagicSVM 测试套件
   </Card>
 </CardGroup>
 
 ## 工作原理
 
-Cranks 依托 MagicBlock 的 Ephemeral Rollups 提供计划执行能力：
+1. **初始化并注资**：在 Solana 上初始化程序账户，并充入足够 lamports，以便在 ER 上赞助 crank 的临时租金（ephemeral rent）。
+2. **委托**：将目标账户委托到 Ephemeral Rollup。
+3. **创建 crank**：通过 CPI 调用 Hydra ephemeral 程序（`ephemeral_rollups_sdk::crank::hydra::ephemeral::create`），传入 seed、取消权限 `authority`、`start_slot`、`interval_slots`、执行次数和计划指令，并将派生出的 crank PDA 存入程序状态。
+4. **执行并验证**：每次到达 slot 期限时，MagicBlock 公共 cranker 会提交 Hydra `Trigger` 和你的计划指令。你的处理函数调用 `require_hydra_crank` 确认该指令由你的 crank 执行。
+5. **提交并取消委托**：取消 crank（或等待全部迭代执行完毕），然后将状态 commit/undelegate 回 Solana。
 
-1. 在 Solana 基础层上**初始化**程序状态
-2. 将账户**委托**给 Ephemeral Rollup，以获得更快执行
-3. **安排**一个会自动执行指令的 crank 任务
-4. 在指定间隔内自动**执行**
-5. 完成后将账户**取消委托**回 Solana 基础层
-
-调度通过对 MagicBlock 调度程序的 Cross-Program Invocation（CPI）完成，由它负责实际的执行时机和可靠性。
-
-<Callout type="info">
-  Crank 在 Ephemeral Rollup 的共识机制内执行，从而保证可靠且无需信任。更详细的实现步骤请参阅<a href="/cn/pages/tools/crank/implementation">实现方式</a>指南。
-</Callout>
+<Note>
+  自 SDK `0.18.1` 起，旧版 Magic Program cranks（`MagicBlockInstruction::ScheduleTask`、`ScheduleCrankCpi` 和 `crank_signer_pda`）已弃用。所有新集成请使用 Hydra cranks 与 `require_hydra_crank`。完整代码与迁移说明请参阅<a href="/cn/pages/tools/crank/implementation">实现方式</a>指南。
+</Note>

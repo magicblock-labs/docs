@@ -1,50 +1,143 @@
 ---
-title: "实现"
-description: "了解如何在 Solana program 中使用 MagicBlock Ephemeral Rollups 实现 crank"
+title: "实现方式"
+description: "使用 SDK 0.18.1 在 Ephemeral Rollup 上创建 Hydra crank 并通过 require_hydra_crank 验证调用方。"
 ---
 
-## 概览
+## 概述
 
-本指南演示如何在 Anchor 框架下，借助 **MagicBlock 的 Ephemeral Rollups（ER）** 实现 crank。整体流程如下：
+本指南演示如何使用 [Hydra](https://github.com/magicblock-labs/hydra) crank 和 `ephemeral-rollups-sdk` `0.18.1` 在 **MagicBlock Ephemeral Rollup（ER）** 上调度周期性指令。流程与 [`crank-counter/anchor`](https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor) 示例一致：
 
-1. 在 Solana 基础层初始化 counter
-2. 将 counter account 委托到 Ephemeral Rollup 以获得更快执行
-3. 调度一个自动递增 counter 的 crank 任务
-4. 按指定间隔自动执行 crank
-5. 完成后将 account 取消委托并提交回 Solana 基础层
+1. 在 Solana 上初始化 counter，并为其充入赞助 crank 临时租金所需的 lamports
+2. 将 counter 账户委托到 Ephemeral Rollup
+3. 创建一个按 slot 计划调用 `increment` 的 Hydra ephemeral crank，并将其地址存入 counter
+4. 在 `increment` 中使用 `require_hydra_crank` 验证调用方，拒绝直接调用
+5. 完成后将 counter 提交并取消委托回 Solana
 
 ## 执行流程
 
+```text
+1. 用户在 Solana 基础层调用 initialize()
+   └─> 创建 Counter PDA 并充入 crank 的临时租金
+
+2. 用户在 Solana 基础层调用 delegate()
+   └─> 将 Counter 账户委托到 Ephemeral Rollup
+
+3. 用户在 Ephemeral Rollup 上调用 schedule_increment()
+   └─> CPI 调用 Hydra ephemeral 程序 (eHyd5BU8...)
+       └─> 创建 crank PDA [b"crank", counter, seed]：
+           - start_slot: current_slot + interval_slots
+           - interval_slots: N
+           - remaining: 3
+           - scheduled: [increment(counter, instructions_sysvar)]
+   └─> 将 crank PDA 保存到 counter.crank
+
+4. 公共 cranker 在到期时触发 crank 共 3 次：
+   └─> 交易：[Hydra::Trigger(crank), increment(counter, instructions_sysvar)]
+   └─> increment() 检查 require_hydra_crank(..., &counter.crank, 0)
+   └─> 第 1..3 次执行：count = 1, 2, 3
+
+5. 用户在 Ephemeral Rollup 上调用 undelegate()
+   └─> 提交状态变更并将 Counter 归还到 Solana 基础层
 ```
-1. 用户在 Solana 基础层调用 `initialize()`
-   └─> 创建 `count = 0` 的 Counter PDA
 
-2. 用户在 Solana 基础层调用 `delegate()`
-   └─> 将 Counter account 移动到 Ephemeral Rollup
+## 依赖项
 
-3. 用户在 Ephemeral Rollup 上调用 `schedule_increment()`
-   └─> 对 MagicBlock program 发起 CPI
-       └─> 调度一个任务，参数如下：
-           - task_id: 1
-           - interval: 100ms
-           - iterations: 3
-           - instruction: increment()
+在 `ephemeral-rollups-sdk` `0.18.1`（或更高版本）中启用 `crank` feature，并添加 `hydra-api` 以使用 `ScheduledIx`、`SchedMeta` 和账户大小计算辅助函数。Native/Pinocchio 程序可使用 `ephemeral-rollups-pinocchio` 中相同的 `crank::hydra` API。
 
-4. MagicBlock 自动执行 `increment()` 3 次：
-   └─> 第 1 次执行：`count = 1`（T+0ms）
-   └─> 第 2 次执行：`count = 2`（T+100ms）
-   └─> 第 3 次执行：`count = 3`（T+200ms）
-
-5. 用户在 Ephemeral Rollup 上调用 `undelegate()`
-   └─> 提交变更并将 Counter 移回 Solana 基础层
+```toml
+[dependencies]
+ephemeral-rollups-sdk = { version = "0.18.1", features = ["anchor", "crank"] }
+hydra-api = "0.2"
 ```
-## 核心组成部分
 
-### 被调度的函数
-假设你想为一个 counter 调度下面这个简单的递增指令。
+```rust
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::sysvar::SysvarId;
+use anchor_lang::system_program::{transfer, Transfer};
+use ephemeral_rollups_sdk::consts::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
+use ephemeral_rollups_sdk::crank::hydra::{
+    ephemeral as hydra_cpi, find_ephemeral_crank_pda, require_hydra_crank, CreateArgs,
+};
+use ephemeral_rollups_sdk::ephemeral_accounts::rent as ephemeral_rent;
+use hydra_api::instruction::{SchedMeta, ScheduledIx};
+use hydra_api::state::{crank_account_size, region_len_for};
+```
+
+## 核心组件
+
+### 计划指令辅助函数与租金计算
+
+在一个辅助函数中定义计划指令的账户 meta 和序列化数据，以便在 `initialize` 中精确计算临时租金，并在 `schedule_increment` 中复用相同布局。
+
+```rust
+fn scheduled_increment(counter: &Pubkey) -> ([SchedMeta; 2], Vec<u8>) {
+    (
+        [
+            SchedMeta::writable(counter.to_bytes()),
+            SchedMeta::readonly(Instructions::id().to_bytes()),
+        ],
+        anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
+    )
+}
+
+fn crank_rent(metas: &[SchedMeta], data: &[u8]) -> u64 {
+    ephemeral_rent(crank_account_size(region_len_for(metas.len(), data.len())) as u32)
+}
+```
+
+<Warning>
+  Hydra 会拒绝计划指令中的任何 signer meta。也不要将 crank PDA 本身列在计划指令的账户列表中：`Trigger` 会将 crank 账户标记为可写，这会破坏 Hydra 的指令匹配校验。请改为以只读方式传入 instructions sysvar（`Instructions::id()`）。
+</Warning>
+
+### 在 `initialize` 中预充值赞助账户
+
+在 ER 上，已委托的程序 PDA（此处为 `counter`）会用自身 lamports 赞助 crank 的临时租金。委托前在 Solana 上补足 `counter` 的 lamports，使其同时覆盖自身免租最低余额与 crank 临时租金：
+
+```rust
+pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
+    let counter_info = ctx.accounts.counter.to_account_info();
+    let (metas, data) = scheduled_increment(&counter_info.key());
+    let needed =
+        Rent::get()?.minimum_balance(counter_info.data_len()) + crank_rent(&metas, &data);
+    let missing = needed.saturating_sub(counter_info.lamports());
+    if missing > 0 {
+        transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                Transfer {
+                    from: ctx.accounts.user.to_account_info(),
+                    to: counter_info,
+                },
+            ),
+            missing,
+        )?;
+    }
+
+    let counter = &mut ctx.accounts.counter;
+    counter.count = 0;
+    counter.crank = Pubkey::default();
+    Ok(())
+}
+```
+
+### 在计划处理函数中验证 crank 调用方
+
+任何人都可以无许可地创建 Hydra crank，因此受保护的处理函数必须确认前置的 `Trigger` 指令属于你程序创建的指定 crank。`require_hydra_crank` 会检查：
+
+- 传入账户是 Solana instructions sysvar，
+- 当前指令为顶层指令（不是通过 CPI 调用），
+- 当前指令前第 `position + 1` 条指令是 Hydra `Trigger`，并且
+- 该 `Trigger` 的第一个账户等于 `expected_crank`。
 
 ```rust
 pub fn increment(ctx: Context<Increment>) -> Result<()> {
+    // `0` = crank 中的第一条计划指令。
+    require_hydra_crank(
+        &ctx.accounts.instructions_sysvar.to_account_info(),
+        &ctx.accounts.counter.crank,
+        0,
+    )?;
+
     let counter = &mut ctx.accounts.counter;
     counter.count += 1;
     if counter.count > 1000 {
@@ -55,87 +148,120 @@ pub fn increment(ctx: Context<Increment>) -> Result<()> {
 }
 ```
 
+直接调用 `increment`、通过 CPI 调用，或在 crank 计划指令末尾追加指令都会因 `IncorrectAuthority` 失败。如果 crank 调度了多条指令，请传入当前处理函数在 `scheduled` 中的 0 起始索引作为 `position`。
 
-### 调度递增函数
+### 创建 Hydra crank
 
-核心的 crank 调度逻辑如下：
-
-```rust
-pub fn schedule_increment(ctx: Context<ScheduleIncrement>, args: ScheduleIncrementArgs) -> Result<()> {
-    let increment_ix = Instruction {
-        program_id: crate::ID,
-        accounts: vec![AccountMeta::new(ctx.accounts.counter.key(), false)],
-         // Defining the instruction to call.
-        data: anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
-    };
-    
-    let ix_data = bincode::serialize(&MagicBlockInstruction::ScheduleTask(
-        ScheduleTaskArgs {
-            task_id: args.task_id,
-            execution_interval_millis: args.execution_interval_millis,
-            iterations: args.iterations,
-            instructions: vec![increment_ix],
-        },
-    ))
-    .map_err(|err| {
-        msg!("ERROR: failed to serialize args {:?}", err);
-        ProgramError::InvalidArgument
-    })?;
-
-    let schedule_ix = Instruction::new_with_bytes(
-        MAGIC_PROGRAM_ID,
-        &ix_data,
-        vec![
-            AccountMeta::new(ctx.accounts.payer.key(), true),
-            AccountMeta::new(ctx.accounts.counter.key(), false),
-        ],
-    );
-    
-    invoke_signed(
-        &schedule_ix,
-        &[
-            ctx.accounts.payer.to_account_info(),
-            ctx.accounts.counter.to_account_info(),
-        ],
-        &[],
-    )?;
-    
-    Ok(())
-}
-```
-
-**关键点：**
-- 创建一个用于递增 counter 的指令
-- 将其序列化为发送给 MagicBlock 的 `ScheduleTask` 指令
-- 使用 CPI（Cross-Program Invocation）调用 MagicBlock program
-- 由 MagicBlock program 负责实际的调度与执行
-
-### 调度参数
+使用 `find_ephemeral_crank_pda` 派生绑定赞助方的 crank PDA（`[b"crank", counter, seed]`），使用 counter PDA 的签名 seeds 调用 `hydra_cpi::create`，并将 crank 地址保存在 `counter` 上：
 
 ```rust
 #[derive(AnchorSerialize, AnchorDeserialize)]
 pub struct ScheduleIncrementArgs {
-    pub task_id: u64,                      // 任务的唯一标识符
-    pub execution_interval_millis: u64,    // 两次执行之间的毫秒间隔
-    pub iterations: u64,                   // 总执行次数
+    /// 任意 crank seed：crank PDA 为 [b"crank", counter, seed]。
+    pub seed: [u8; 32],
+    /// 两次执行之间的 Ephemeral Rollup slot 间隔。
+    pub interval_slots: u64,
+    /// 执行次数（0 = 无限制）。
+    pub iterations: u64,
+}
+
+pub fn schedule_increment(
+    ctx: Context<ScheduleIncrement>,
+    args: ScheduleIncrementArgs,
+) -> Result<()> {
+    let seed = args.seed;
+    let (expected_crank, _) =
+        find_ephemeral_crank_pda(&ctx.accounts.counter.key().to_bytes(), &seed);
+    require_keys_eq!(
+        ctx.accounts.crank.key(),
+        Pubkey::new_from_array(expected_crank.to_bytes()),
+        ErrorCode::ConstraintSeeds
+    );
+
+    let (increment_metas, increment_data) = scheduled_increment(&ctx.accounts.counter.key());
+
+    hydra_cpi::create(
+        &ctx.accounts.counter.to_account_info(),
+        &ctx.accounts.crank.to_account_info(),
+        &ctx.accounts.vault.to_account_info(),
+        &ctx.accounts.magic_program.to_account_info(),
+        &CreateArgs {
+            seed,
+            // 有权取消该 crank 的 authority。
+            authority: ctx.accounts.payer.key().to_bytes(),
+            // 从当前 slot 延后一个间隔开始；过去的 start_slot 会导致连续立即触发。
+            start_slot: Clock::get()?.slot + args.interval_slots,
+            interval_slots: args.interval_slots,
+            remaining: args.iterations,
+            priority_tip: 0,
+            cu_limit: 0,
+            scheduled: &[ScheduledIx {
+                program_id: crate::ID.to_bytes(),
+                metas: &increment_metas,
+                data: &increment_data,
+            }],
+        },
+        &[&[COUNTER_SEED, &[ctx.bumps.counter]]],
+    )?;
+
+    ctx.accounts.counter.crank = ctx.accounts.crank.key();
+    Ok(())
 }
 ```
-### ScheduleIncrement 上下文
+
+<Note>
+  请始终根据 ER 上的 `Clock::get()?.slot` 设置 `start_slot`（例如 `Clock::get()?.slot + args.interval_slots`）。`start_slot` 是绝对 slot 号而不是延迟量，传入 `0` 会使 crank 立即处于逾期状态。
+</Note>
+
+### 账户上下文与状态
 
 ```rust
+#[account]
+#[derive(InitSpace)]
+pub struct Counter {
+    pub count: u64,
+    /// 允许调用 `increment` 的 Hydra crank。
+    pub crank: Pubkey,
+}
+
+#[derive(Accounts)]
+pub struct Increment<'info> {
+    #[account(mut, seeds = [COUNTER_SEED], bump)]
+    pub counter: Account<'info, Counter>,
+    /// CHECK: Instructions sysvar，用于验证 Hydra crank 调用方。
+    #[account(address = Instructions::id())]
+    pub instructions_sysvar: UncheckedAccount<'info>,
+}
+
 #[derive(Accounts)]
 pub struct ScheduleIncrement<'info> {
-    /// CHECK: used for CPI
-    #[account()]
-    pub magic_program: AccountInfo<'info>,
-    #[account(mut)]
     pub payer: Signer<'info>,
-    /// CHECK: Passed to CPI - using AccountInfo to avoid Anchor re-serializing stale data after CPI
+    /// 已委托的 counter，赞助 crank 的临时租金。
     #[account(mut, seeds = [COUNTER_SEED], bump)]
-    pub counter: AccountInfo<'info>,
-    /// CHECK: used for CPI
-    pub program: AccountInfo<'info>,
+    pub counter: Account<'info, Counter>,
+    /// CHECK: Hydra crank PDA [b"crank", counter, seed]，在处理函数中校验。
+    #[account(mut)]
+    pub crank: UncheckedAccount<'info>,
+    /// CHECK: 临时租金 vault。
+    #[account(mut, address = EPHEMERAL_VAULT_ID)]
+    pub vault: UncheckedAccount<'info>,
+    /// CHECK: Magic program。
+    #[account(address = MAGIC_PROGRAM_ID)]
+    pub magic_program: UncheckedAccount<'info>,
+    /// CHECK: 通过 CPI 调用的 Hydra ephemeral 程序。
+    #[account(address = hydra_api::ephemeral::ID)]
+    pub hydra_program: UncheckedAccount<'info>,
 }
 ```
 
-**重要说明**：这里使用 `AccountInfo` 而不是 `Account<Counter>`，以避免 Anchor 在 CPI 调用后重新序列化过期数据。
+如需在全部迭代完成前取消 crank，请由 `CreateArgs` 中设置的 `authority` 签名调用 `ephemeral_rollups_sdk::crank::hydra::ephemeral::cancel`。
+
+## 测试与运行 cranks
+
+- **Devnet 与 Mainnet ER**：MagicBlock 运营公共 cranker，会自动触发到期的 ER cranks。
+- **本地环境**：在 validator 2.0 上使用 `mb-stack --cranker`（并将 `MB_STACK_CRANKER_KEYPAIR` 设为在 ER 上有余额的 keypair），或运行 `@magicblock-labs/hydra-cranker-<platform> --ephemeral`。
+- **进程内测试（MagicSVM）**：加载 Hydra ephemeral 程序 fixture 并提交 `[Trigger, scheduled_ix]` 交易，测试正常执行和未授权调用拦截，详见 [`crank-counter/anchor/tests-magicsvm-rs`](https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor/tests-magicsvm-rs)。
+
+<Note>
+  **从旧版 Magic Program cranks 迁移：** `MagicBlockInstruction::ScheduleTask`、`ScheduleCrankCpi`、`CancelCrankCpi` 和 `crank_signer_pda`（`b"crank-executor"`）已在 SDK `0.18.1` 中弃用。请将 `ScheduleCrankCpi` 替换为 `crank::hydra::ephemeral::create`，移除计划指令中的 signer meta，以只读方式传入 `Instructions::id()`，并将 crank signer 检查替换为 `require_hydra_crank`。
+</Note>
