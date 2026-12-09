@@ -31,7 +31,7 @@ It is designed for teams working on:
 - Delegating and undelegating Solana accounts
 - Dual-connection Solana + MagicBlock architectures
 - High-performance, low-latency transaction flows
-- Cranks for recurring automated transactions
+- Hydra cranks for recurring automated transactions
 - VRF for provable randomness
 - Magic Actions — base-layer instructions chained atomically to an ER commit
 - Topping up a delegated account's lamports via `lamportsDelegatedTransferIx`
@@ -118,7 +118,7 @@ Examples:
 ```text
 Add delegation hooks to my player account
 Change my roll_dice function to use VRF
-Set up a crank that updates game state every 100ms
+Set up a Hydra crank that updates game state every 10 slots
 Add a Magic Action that updates my onchain leaderboard after every commit
 Top up my delegated fee payer with lamports
 Build a private USDC transfer flow using the Payments API

@@ -514,7 +514,12 @@ pdas
 pers
 performant
 permissioning
+permissionless
 permissionlessly
+cranker
+crankers
+metas
+sysvar
 pseudocode
 pseudorandom
 rebalancing

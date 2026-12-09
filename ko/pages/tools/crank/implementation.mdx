@@ -1,50 +1,143 @@
 ---
 title: "구현"
-description: "MagicBlock Ephemeral Rollups를 사용해 Solana program에 cranks를 구현하는 방법 알아보기"
+description: "SDK 0.18.1에서 Ephemeral Rollup에 Hydra crank를 생성하고 require_hydra_crank로 호출자를 검증합니다."
 ---
 
 ## 개요
 
-이 가이드는 Anchor 프레임워크와 **MagicBlock의 Ephemeral Rollups(ER)** 를 사용해 cranks를 구현하는 방법을 설명합니다. 전체 흐름은 다음과 같습니다.
+이 가이드는 [Hydra](https://github.com/magicblock-labs/hydra) crank와 `ephemeral-rollups-sdk` `0.18.1`을 사용해 **MagicBlock Ephemeral Rollup(ER)**에서 주기적 명령을 예약하는 방법을 설명합니다. 전체 흐름은 [`crank-counter/anchor`](https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor) 예제와 동일합니다.
 
-1. Solana base layer에서 counter를 초기화합니다
-2. 더 빠른 실행을 위해 counter account를 Ephemeral Rollup에 delegate 합니다
-3. counter를 자동으로 increment 하는 crank task를 schedule 합니다
-4. 지정된 간격으로 crank를 자동 실행합니다
-5. 작업이 끝나면 account를 undelegate 하여 Solana base layer로 되돌립니다
+1. Solana에서 counter를 초기화하고 crank의 임시 렌트를 부담할 lamports를 충전합니다
+2. counter 계정을 Ephemeral Rollup으로 위임합니다
+3. 슬롯 간격으로 `increment`를 호출하는 Hydra ephemeral crank를 생성하고 주소를 counter에 저장합니다
+4. `increment` 내부에서 `require_hydra_crank`로 호출자를 검증해 직접 호출을 차단합니다
+5. 완료되면 counter를 Solana로 커밋하고 위임 해제합니다
 
 ## 실행 흐름
 
+```text
+1. 사용자가 Solana 베이스 레이어에서 initialize() 호출
+   └─> Counter PDA 생성 및 crank 임시 렌트용 lamports 충전
+
+2. 사용자가 Solana 베이스 레이어에서 delegate() 호출
+   └─> Counter 계정을 Ephemeral Rollup으로 위임
+
+3. 사용자가 Ephemeral Rollup에서 schedule_increment() 호출
+   └─> Hydra ephemeral 프로그램 (eHyd5BU8...)으로 CPI
+       └─> crank PDA [b"crank", counter, seed] 생성:
+           - start_slot: current_slot + interval_slots
+           - interval_slots: N
+           - remaining: 3
+           - scheduled: [increment(counter, instructions_sysvar)]
+   └─> crank PDA를 counter.crank에 저장
+
+4. 퍼블릭 cranker가 만기 시점에 crank를 3회 트리거:
+   └─> 트랜잭션: [Hydra::Trigger(crank), increment(counter, instructions_sysvar)]
+   └─> increment()가 require_hydra_crank(..., &counter.crank, 0) 검증
+   └─> 실행 1..3: count = 1, 2, 3
+
+5. 사용자가 Ephemeral Rollup에서 undelegate() 호출
+   └─> 변경 사항을 커밋하고 Counter를 Solana 베이스 레이어로 복귀
 ```
-1. User가 Solana base layer에서 `initialize()`를 호출합니다
-   └─> `count = 0`인 Counter PDA를 생성합니다
 
-2. User가 Solana base layer에서 `delegate()`를 호출합니다
-   └─> Counter account를 Ephemeral Rollup으로 이동합니다
+## 의존성
 
-3. User가 Ephemeral Rollup에서 `schedule_increment()`를 호출합니다
-   └─> MagicBlock program으로 CPI
-       └─> 다음과 같이 task를 schedule:
-           - task_id: 1
-           - interval: 100ms
-           - iterations: 3
-           - instruction: increment()
+`ephemeral-rollups-sdk` `0.18.1`(이상)에서 `crank` feature를 활성화하고, `ScheduledIx`, `SchedMeta`, 계정 크기 계산 헬퍼를 위해 `hydra-api`를 추가합니다. Native/Pinocchio 프로그램은 `ephemeral-rollups-pinocchio`의 동일한 `crank::hydra` API를 사용할 수 있습니다.
 
-4. MagicBlock이 `increment()`를 3번 자동 실행합니다:
-   └─> 실행 1: `count = 1` (T+0ms)
-   └─> 실행 2: `count = 2` (T+100ms)
-   └─> 실행 3: `count = 3` (T+200ms)
-
-5. User가 Ephemeral Rollup에서 `undelegate()`를 호출합니다
-   └─> 변경 사항을 commit 하고 Counter를 Solana base layer로 되돌립니다
+```toml
+[dependencies]
+ephemeral-rollups-sdk = { version = "0.18.1", features = ["anchor", "crank"] }
+hydra-api = "0.2"
 ```
+
+```rust
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::sysvar::SysvarId;
+use anchor_lang::system_program::{transfer, Transfer};
+use ephemeral_rollups_sdk::consts::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
+use ephemeral_rollups_sdk::crank::hydra::{
+    ephemeral as hydra_cpi, find_ephemeral_crank_pda, require_hydra_crank, CreateArgs,
+};
+use ephemeral_rollups_sdk::ephemeral_accounts::rent as ephemeral_rent;
+use hydra_api::instruction::{SchedMeta, ScheduledIx};
+use hydra_api::state::{crank_account_size, region_len_for};
+```
+
 ## 핵심 구성 요소
 
-### 스케줄 대상 함수
-예를 들어, counter에 대해 다음과 같은 단순한 increment instruction을 schedule 하고 싶다고 해보겠습니다.
+### 예약 명령 헬퍼 및 렌트 계산
+
+예약 명령의 계정 메타와 직렬화 데이터를 하나의 헬퍼로 정의하면 `initialize`에서 정확한 임시 렌트를 계산하고 `schedule_increment`에서 같은 구성을 재사용할 수 있습니다.
+
+```rust
+fn scheduled_increment(counter: &Pubkey) -> ([SchedMeta; 2], Vec<u8>) {
+    (
+        [
+            SchedMeta::writable(counter.to_bytes()),
+            SchedMeta::readonly(Instructions::id().to_bytes()),
+        ],
+        anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
+    )
+}
+
+fn crank_rent(metas: &[SchedMeta], data: &[u8]) -> u64 {
+    ephemeral_rent(crank_account_size(region_len_for(metas.len(), data.len())) as u32)
+}
+```
+
+<Warning>
+  Hydra는 예약 명령 안의 모든 signer meta를 거부합니다. 또한 crank PDA 자체를 예약 명령의 계정 목록에 넣지 마세요. `Trigger`가 crank 계정을 쓰기 가능으로 표시하기 때문에 Hydra의 명령 일치 검증이 깨집니다. 대신 instructions sysvar(`Instructions::id()`)를 읽기 전용 계정으로 전달하세요.
+</Warning>
+
+### `initialize`에서 스폰서 계정에 사전 충전
+
+ER에서는 위임된 프로그램 PDA(여기서는 `counter`)가 자신의 lamports로 crank의 임시 렌트를 지불합니다. 위임하기 전에 Solana에서 `counter`가 자체 렌트 면제 최소 잔액과 crank 임시 렌트를 모두 보유하도록 충전합니다.
+
+```rust
+pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
+    let counter_info = ctx.accounts.counter.to_account_info();
+    let (metas, data) = scheduled_increment(&counter_info.key());
+    let needed =
+        Rent::get()?.minimum_balance(counter_info.data_len()) + crank_rent(&metas, &data);
+    let missing = needed.saturating_sub(counter_info.lamports());
+    if missing > 0 {
+        transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                Transfer {
+                    from: ctx.accounts.user.to_account_info(),
+                    to: counter_info,
+                },
+            ),
+            missing,
+        )?;
+    }
+
+    let counter = &mut ctx.accounts.counter;
+    counter.count = 0;
+    counter.crank = Pubkey::default();
+    Ok(())
+}
+```
+
+### 예약 핸들러에서 crank 호출자 검증
+
+누구나 무허가로 Hydra crank를 만들 수 있으므로 권한이 필요한 핸들러는 직전 `Trigger` 명령이 내 프로그램이 생성한 특정 crank에 속하는지 확인해야 합니다. `require_hydra_crank`는 다음을 검증합니다.
+
+- 전달된 계정이 Solana instructions sysvar인지 여부
+- 현재 명령이 최상위 명령인지 여부(CPI 호출 차단)
+- 현재 명령보다 `position + 1` 앞에 있는 명령이 Hydra `Trigger`인지 여부
+- 해당 `Trigger`의 첫 번째 계정이 `expected_crank`와 일치하는지 여부
 
 ```rust
 pub fn increment(ctx: Context<Increment>) -> Result<()> {
+    // `0` = crank의 첫 번째 예약 명령
+    require_hydra_crank(
+        &ctx.accounts.instructions_sysvar.to_account_info(),
+        &ctx.accounts.counter.crank,
+        0,
+    )?;
+
     let counter = &mut ctx.accounts.counter;
     counter.count += 1;
     if counter.count > 1000 {
@@ -55,87 +148,120 @@ pub fn increment(ctx: Context<Increment>) -> Result<()> {
 }
 ```
 
+`increment`를 직접 호출하거나, CPI로 호출하거나, crank 예약 목록 뒤에 명령을 덧붙이면 모두 `IncorrectAuthority`로 실패합니다. 여러 명령을 예약하는 경우 `scheduled` 배열 내 해당 핸들러의 0 기반 인덱스를 `position`으로 전달하세요.
 
-### Increment 스케줄 함수
+### Hydra crank 생성
 
-crank scheduling의 핵심 로직은 다음과 같습니다.
-
-```rust
-pub fn schedule_increment(ctx: Context<ScheduleIncrement>, args: ScheduleIncrementArgs) -> Result<()> {
-    let increment_ix = Instruction {
-        program_id: crate::ID,
-        accounts: vec![AccountMeta::new(ctx.accounts.counter.key(), false)],
-         // Defining the instruction to call.
-        data: anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
-    };
-    
-    let ix_data = bincode::serialize(&MagicBlockInstruction::ScheduleTask(
-        ScheduleTaskArgs {
-            task_id: args.task_id,
-            execution_interval_millis: args.execution_interval_millis,
-            iterations: args.iterations,
-            instructions: vec![increment_ix],
-        },
-    ))
-    .map_err(|err| {
-        msg!("ERROR: failed to serialize args {:?}", err);
-        ProgramError::InvalidArgument
-    })?;
-
-    let schedule_ix = Instruction::new_with_bytes(
-        MAGIC_PROGRAM_ID,
-        &ix_data,
-        vec![
-            AccountMeta::new(ctx.accounts.payer.key(), true),
-            AccountMeta::new(ctx.accounts.counter.key(), false),
-        ],
-    );
-    
-    invoke_signed(
-        &schedule_ix,
-        &[
-            ctx.accounts.payer.to_account_info(),
-            ctx.accounts.counter.to_account_info(),
-        ],
-        &[],
-    )?;
-    
-    Ok(())
-}
-```
-
-**핵심 포인트:**
-- counter를 increment 하는 instruction을 생성합니다
-- 이를 MagicBlock용 `ScheduleTask` instruction으로 serialize 합니다
-- CPI(Cross-Program Invocation)를 사용해 MagicBlock program을 호출합니다
-- 실제 scheduling과 execution은 MagicBlock program이 처리합니다
-
-### 스케줄 인자
+`find_ephemeral_crank_pda`로 스폰서에 바인딩된 crank PDA(`[b"crank", counter, seed]`)를 파생하고, counter PDA 서명 시드로 `hydra_cpi::create`를 호출한 뒤 crank 주소를 `counter`에 저장합니다.
 
 ```rust
 #[derive(AnchorSerialize, AnchorDeserialize)]
 pub struct ScheduleIncrementArgs {
-    pub task_id: u64,                      // task의 고유 식별자
-    pub execution_interval_millis: u64,    // 실행 간격(밀리초)
-    pub iterations: u64,                   // 실행 횟수
+    /// 임의 crank seed: crank PDA는 [b"crank", counter, seed]
+    pub seed: [u8; 32],
+    /// 실행 간 Ephemeral Rollup 슬롯 간격
+    pub interval_slots: u64,
+    /// 실행 횟수 (0 = 무제한)
+    pub iterations: u64,
+}
+
+pub fn schedule_increment(
+    ctx: Context<ScheduleIncrement>,
+    args: ScheduleIncrementArgs,
+) -> Result<()> {
+    let seed = args.seed;
+    let (expected_crank, _) =
+        find_ephemeral_crank_pda(&ctx.accounts.counter.key().to_bytes(), &seed);
+    require_keys_eq!(
+        ctx.accounts.crank.key(),
+        Pubkey::new_from_array(expected_crank.to_bytes()),
+        ErrorCode::ConstraintSeeds
+    );
+
+    let (increment_metas, increment_data) = scheduled_increment(&ctx.accounts.counter.key());
+
+    hydra_cpi::create(
+        &ctx.accounts.counter.to_account_info(),
+        &ctx.accounts.crank.to_account_info(),
+        &ctx.accounts.vault.to_account_info(),
+        &ctx.accounts.magic_program.to_account_info(),
+        &CreateArgs {
+            seed,
+            // crank를 취소할 수 있는 authority
+            authority: ctx.accounts.payer.key().to_bytes(),
+            // 현재 슬롯에서 한 간격 뒤 시작. 과거 start_slot은 연속 즉시 실행을 유발함
+            start_slot: Clock::get()?.slot + args.interval_slots,
+            interval_slots: args.interval_slots,
+            remaining: args.iterations,
+            priority_tip: 0,
+            cu_limit: 0,
+            scheduled: &[ScheduledIx {
+                program_id: crate::ID.to_bytes(),
+                metas: &increment_metas,
+                data: &increment_data,
+            }],
+        },
+        &[&[COUNTER_SEED, &[ctx.bumps.counter]]],
+    )?;
+
+    ctx.accounts.counter.crank = ctx.accounts.crank.key();
+    Ok(())
 }
 ```
-### ScheduleIncrement 컨텍스트
+
+<Note>
+  `start_slot`은 항상 ER의 `Clock::get()?.slot`을 기준으로 설정하세요(예: `Clock::get()?.slot + args.interval_slots`). `start_slot`은 상대 지연이 아닌 절대 슬롯 번호이므로 `0`을 전달하면 즉시 기한 초과 상태가 됩니다.
+</Note>
+
+### 계정 컨텍스트 및 상태
 
 ```rust
+#[account]
+#[derive(InitSpace)]
+pub struct Counter {
+    pub count: u64,
+    /// `increment` 호출이 허용된 Hydra crank
+    pub crank: Pubkey,
+}
+
+#[derive(Accounts)]
+pub struct Increment<'info> {
+    #[account(mut, seeds = [COUNTER_SEED], bump)]
+    pub counter: Account<'info, Counter>,
+    /// CHECK: Hydra crank 호출자 검증용 instructions sysvar
+    #[account(address = Instructions::id())]
+    pub instructions_sysvar: UncheckedAccount<'info>,
+}
+
 #[derive(Accounts)]
 pub struct ScheduleIncrement<'info> {
-    /// CHECK: used for CPI
-    #[account()]
-    pub magic_program: AccountInfo<'info>,
-    #[account(mut)]
     pub payer: Signer<'info>,
-    /// CHECK: Passed to CPI - using AccountInfo to avoid Anchor re-serializing stale data after CPI
+    /// 위임된 counter. crank의 임시 렌트를 부담함
     #[account(mut, seeds = [COUNTER_SEED], bump)]
-    pub counter: AccountInfo<'info>,
-    /// CHECK: used for CPI
-    pub program: AccountInfo<'info>,
+    pub counter: Account<'info, Counter>,
+    /// CHECK: Hydra crank PDA [b"crank", counter, seed] (핸들러에서 검증)
+    #[account(mut)]
+    pub crank: UncheckedAccount<'info>,
+    /// CHECK: 임시 렌트 vault
+    #[account(mut, address = EPHEMERAL_VAULT_ID)]
+    pub vault: UncheckedAccount<'info>,
+    /// CHECK: Magic program
+    #[account(address = MAGIC_PROGRAM_ID)]
+    pub magic_program: UncheckedAccount<'info>,
+    /// CHECK: CPI로 호출되는 Hydra ephemeral 프로그램
+    #[account(address = hydra_api::ephemeral::ID)]
+    pub hydra_program: UncheckedAccount<'info>,
 }
 ```
 
-**중요**: CPI 호출 후 Anchor가 오래된 데이터를 다시 serialize 하지 않도록 `Account<Counter>` 대신 `AccountInfo`를 사용합니다.
+모든 반복이 끝나기 전에 crank를 취소하려면 `CreateArgs`에 지정한 `authority` 서명으로 `ephemeral_rollups_sdk::crank::hydra::ephemeral::cancel`을 호출합니다.
+
+## Crank 테스트 및 실행
+
+- **Devnet 및 Mainnet ER**: MagicBlock이 퍼블릭 cranker를 운영하며 만기된 ER crank를 자동으로 트리거합니다.
+- **로컬 스택**: validator 2.0에서 `mb-stack --cranker`(`MB_STACK_CRANKER_KEYPAIR`에 ER 잔액이 있는 키페어 설정)를 사용하거나 `@magicblock-labs/hydra-cranker-<platform> --ephemeral`을 실행합니다.
+- **인프로세스 테스트(MagicSVM)**: [`crank-counter/anchor/tests-magicsvm-rs`](https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor/tests-magicsvm-rs)처럼 Hydra ephemeral 프로그램 fixture를 로드하고 `[Trigger, scheduled_ix]` 트랜잭션을 보내 정상 실행과 비인가 호출 차단을 검증합니다.
+
+<Note>
+  **기존 Magic Program cranks에서 마이그레이션:** `MagicBlockInstruction::ScheduleTask`, `ScheduleCrankCpi`, `CancelCrankCpi`, `crank_signer_pda`(`b"crank-executor"`)는 SDK `0.18.1`에서 지원 중단되었습니다. `ScheduleCrankCpi`를 `crank::hydra::ephemeral::create`로 교체하고, 예약 명령에서 signer meta를 제거한 뒤 `Instructions::id()`를 읽기 전용으로 전달해 crank signer 검사를 `require_hydra_crank`로 바꾸세요.
+</Note>

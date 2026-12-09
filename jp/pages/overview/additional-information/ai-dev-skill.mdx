@@ -24,7 +24,7 @@ MagicBlock Dev Skill は AI 開発 skill であり、MagicBlock 固有のパタ�
 - Solana アカウントの委任および委任解除
 - Solana + MagicBlock のデュアルコネクション アーキテクチャ
 - 高性能かつ低レイテンシなトランザクションフロー
-- 定期的な自動トランザクションのための Cranks
+- 定期的な自動トランザクションのための Hydra cranks
 - 検証可能なランダム性のための VRF
 - Magic Actions — ER commit にアトミックに連結されるベースレイヤー命令
 - `lamportsDelegatedTransferIx` を使った委任アカウントへの lamports トップアップ
@@ -110,7 +110,7 @@ MagicBlock や Ephemeral Rollups について質問すると、この skill は�
 ```text
 Add delegation hooks to my player account
 Change my roll_dice function to use VRF
-Set up a crank that updates game state every 100ms
+Set up a Hydra crank that updates game state every 10 slots
 Add a Magic Action that updates my onchain leaderboard after every commit
 Top up my delegated fee payer with lamports
 Build a private USDC transfer flow using the Payments API

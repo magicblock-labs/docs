@@ -1,28 +1,28 @@
 ---
 title: "Cranks: Scheduled Instructions on Solana"
 sidebarTitle: "Introduction"
-description: "Run Solana instructions on a fixed schedule from inside an Ephemeral Rollup, with no offchain bot."
+description: "Run Solana instructions on a fixed slot schedule inside an Ephemeral Rollup with Hydra cranks."
 ---
 
-## What Are Cranks?
+## What are cranks?
 
-Cranks (scheduled tasks) enable **automated, time-based execution** of on-chain instructions without requiring manual user intervention. In traditional blockchain systems, every action requires a user to sign and submit a transaction, which limits automation capabilities.
+Cranks let a Solana program schedule recurring instructions without a user signing every tick. On MagicBlock Ephemeral Rollups (ERs), cranks run through [Hydra](https://github.com/magicblock-labs/hydra), MagicBlock's permissionless crank program.
 
-With MagicBlock's Ephemeral Rollups, you can schedule tasks that execute automatically at predetermined intervals, bringing powerful automation capabilities to your Solana programs.
+A program creates a Hydra crank account on the ER with a slot schedule and the instructions to run. When a crank is due, a cranker submits a top-level Hydra `Trigger` instruction followed by the scheduled instructions in the same transaction. MagicBlock operates a public cranker for ER cranks, and you can also run `hydra-cranker` yourself.
 
-## Key Benefits
+## Key benefits
 
-- **Automated Execution**: Programs can execute instructions at predetermined intervals without user interaction
-- **Cost Efficiency**: Reduces the need for off-chain cron jobs or monitoring services
-- **Decentralization**: Execution happens on-chain, maintaining trustless guarantees
-- **Reliability**: Scheduled tasks execute reliably within the blockchain's consensus mechanism
+- **Automated execution**: Programs execute recurring instructions on a slot schedule without user signatures on each run
+- **Verifiable caller**: Scheduled instructions authenticate their crank through the instructions sysvar with `require_hydra_crank`
+- **Permissionless execution**: Any cranker (including MagicBlock's public cranker or your own) can trigger due cranks, while Hydra byte-matches the follow-up instructions against the stored template
+- **Zero-fee ER execution**: Cranks run on the ER at rollup speed and settle back to Solana when you commit or undelegate
 
-## Use Cases
+## Use cases
 
-- **Periodic State Updates**: Update prices, clear expired data, or refresh game state
-- **Automated Workflows**: Recurring payments, vesting schedules, or subscription renewals
-- **Game Mechanics**: Periodic rewards, time-based events, or automated game progression
-- **DeFi Operations**: Rebalancing portfolios, liquidation checks, or yield compounding
+- **Periodic state updates**: Refresh game state, clean up expired entries, or advance match timers
+- **Automated workflows**: Recurring payouts, vesting releases, or subscription renewals
+- **Game mechanics**: World ticks, periodic rewards, or timed round transitions
+- **DeFi operations**: Expiry checks, liquidation checks, or periodic settlement
 
 <CardGroup cols={2}>
   <Card
@@ -31,7 +31,7 @@ With MagicBlock's Ephemeral Rollups, you can schedule tasks that execute automat
     href="/pages/tools/crank/implementation"
     iconType="duotone"
   >
-    Learn how to implement cranks in your program
+    Create a Hydra crank and verify the caller in your Anchor program
   </Card>
   <Card
     title="Code Example"
@@ -39,7 +39,7 @@ With MagicBlock's Ephemeral Rollups, you can schedule tasks that execute automat
     href="https://github.com/magicblock-labs/magicblock-engine-examples/tree/main/crank-counter/anchor"
     iconType="duotone"
   >
-    Check out our GitHub repository
+    Working Anchor program and MagicSVM test suite on GitHub
   </Card>
   <Card
     title="Automate prediction-market settlement"
@@ -51,18 +51,14 @@ With MagicBlock's Ephemeral Rollups, you can schedule tasks that execute automat
   </Card>
 </CardGroup>
 
-## How It Works
+## How it works
 
-Cranks leverage MagicBlock's Ephemeral Rollups to provide scheduled execution:
+1. **Initialize and fund**: Initialize your program account on Solana and fund it with enough lamports to sponsor the crank's ephemeral rent on the ER.
+2. **Delegate**: Delegate the target accounts to an Ephemeral Rollup.
+3. **Create the crank**: CPI into the Hydra ephemeral program (`ephemeral_rollups_sdk::crank::hydra::ephemeral::create`) with a seed, cancellation authority, `start_slot`, `interval_slots`, iteration count, and scheduled instructions. Store the derived crank PDA on your program state.
+4. **Execute and verify**: When each slot deadline arrives, MagicBlock's public cranker submits Hydra `Trigger` followed by your scheduled instructions. Your handler calls `require_hydra_crank` to confirm the instruction was executed by your crank.
+5. **Commit and undelegate**: Cancel the crank (or let its iterations finish) and commit/undelegate the state back to Solana.
 
-1. **Initialize** your program state on Solana base layer
-2. **Delegate** accounts to Ephemeral Rollup for faster execution
-3. **Schedule** a crank task that automatically executes instructions
-4. **Execute** automatically at specified intervals
-5. **Undelegate** accounts back to Solana base layer when done
-
-The scheduling happens through Cross-Program Invocation (CPI) to MagicBlock's scheduling program, which handles the actual execution timing and reliability.
-
-<Callout type="info">
-  Cranks execute within the Ephemeral Rollup's consensus mechanism, ensuring reliable and trustless execution. For detailed implementation steps, see the <a href="/pages/tools/crank/implementation">Implementation</a> guide.
-</Callout>
+<Note>
+  Legacy Magic Program cranks (`MagicBlockInstruction::ScheduleTask`, `ScheduleCrankCpi`, and `crank_signer_pda`) are deprecated as of SDK `0.18.1`. Use Hydra cranks and `require_hydra_crank` for all new integrations. See the <a href="/pages/tools/crank/implementation">Implementation</a> guide for full code and migration steps.
+</Note>
