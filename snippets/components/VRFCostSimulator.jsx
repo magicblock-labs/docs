@@ -1,6 +1,15 @@
 export const VRFCostSimulator = () => {
-  const [vrfpm, setVrf] = useState(5);
-  const [isER, setIsER] = useState(false);
+  const [vrfpm, setVrfpm] = useState(5);
+  const [vrfpmInput, setVrfpmInput] = useState("5");
+  const [tier, setTier] = useState("solana-standard"); // "solana-standard" | "solana-fast" | "er"
+  const [periodDays, setPeriodDays] = useState(30); // 30 | 365
+  const [solPriceUSD, setSolPriceUSD] = useState(200);
+  const [solPriceInput, setSolPriceInput] = useState("200");
+  const [delegationCount, setDelegationCount] = useState(1);
+  const [delegationInput, setDelegationInput] = useState("1");
+  const [paidCommitCount, setPaidCommitCount] = useState(0);
+  const [paidCommitInput, setPaidCommitInput] = useState("0");
+
   const chartRef = useRef(null);
   const chartContainerRef = useRef(null);
   const width = 600;
@@ -19,29 +28,70 @@ export const VRFCostSimulator = () => {
   }, []);
 
   // Fees in SOL
-  const alternativeVrfFeePerTx = 0.002; // SOL per transaction
-  const magicblockVrfFeePerTx = 0.0005; // SOL per transaction for VRF without ER
-  const magicblockVrfFeePerTxDiscounted = 0.0; // SOL per transaction for VRF with ER
-  const erDelegationFeePerSession = 0.003; // SOL per ER delegation session
+  const alternativeVrfFeePerTx = 0.002;
+  const erFeePerSession = 0.003;
+  const erFeePerCommit = 0.001;
+  const tiers = {
+    "solana-standard": { label: "Solana (1–2s · 0.0005 SOL)", shortLabel: "MagicBlock VRF (1–2s)", feePerTx: 0.0005, isER: false },
+    "solana-fast": { label: "Solana (<500ms · 0.0008 SOL)", shortLabel: "MagicBlock VRF (<500ms)", feePerTx: 0.0008, isER: false },
+    er: { label: "With ER (<50ms · Free)", shortLabel: "MagicBlock VRF (ER)", feePerTx: 0.0, isER: true },
+  };
+  const selectedTier = tiers[tier];
+  const isER = selectedTier.isER;
+  const periodLabel = periodDays === 30 ? "30 days" : "year";
 
-  const solPriceUSD = 200;
-  const daysPerYear = 365;
+  const minutesPerDay = 24 * 60;
+  const totalRequests = vrfpm * minutesPerDay * periodDays;
+
+  const alternativeVrfCostSOL = totalRequests * alternativeVrfFeePerTx;
+  const alternativeVrfCost = alternativeVrfCostSOL * solPriceUSD;
+
+  const requestCostSOL = totalRequests * selectedTier.feePerTx;
+  const delegationCostSOL = isER ? delegationCount * erFeePerSession : 0;
+  const commitCostSOL = isER ? paidCommitCount * erFeePerCommit : 0;
+  const magicblockVrfCostSOL = requestCostSOL + delegationCostSOL + commitCostSOL;
+  const magicblockVrfCost = magicblockVrfCostSOL * solPriceUSD;
+
+  const alternativePerRequestUSD = alternativeVrfFeePerTx * solPriceUSD;
+  const magicblockPerRequestUSD = totalRequests > 0 ? magicblockVrfCost / totalRequests : 0;
+
   const height = 250;
   const plotTop = 35;
   const plotBottom = 180;
   const barWidth = Math.min(140, chartWidth * 0.34);
   const otherVrfBarCenter = chartWidth / 4;
   const magicblockBarCenter = (chartWidth * 3) / 4;
-  const minutesPerDay = 24 * 60;
-  const totalRequests = vrfpm * minutesPerDay * daysPerYear;
-  const alternativeVrfCost = totalRequests * alternativeVrfFeePerTx * solPriceUSD;
-  const erDelegationCost = isER ? erDelegationFeePerSession * solPriceUSD : 0;
-  const magicblockVrfCost = totalRequests * (isER ? magicblockVrfFeePerTxDiscounted : magicblockVrfFeePerTx) * solPriceUSD + erDelegationCost;
   const chartMax = Math.max(alternativeVrfCost, magicblockVrfCost, 1) * 1.25;
   const barHeightForCost = (cost) => cost === 0 ? 0 : Math.max(4, (cost / chartMax) * (plotBottom - plotTop));
   const otherVrfBarHeight = barHeightForCost(alternativeVrfCost);
   const magicblockBarHeight = barHeightForCost(magicblockVrfCost);
+
+  const formatCount = (n) => Math.round(n).toLocaleString();
+  const formatSOL = (n) => `${n.toLocaleString(undefined, { maximumFractionDigits: 4 })} SOL`;
   const formatCost = (amount) => `$${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  const formatUnitCost = (amount) => {
+    if (amount === 0) return "$0";
+    if (amount < 0.0001) return "<$0.0001";
+    return `$${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+  };
+
+  const handleIntInput = (setter, inputSetter, min, max) => (e) => {
+    const raw = e.target.value;
+    inputSetter(raw);
+    const digits = raw.replace(/[^0-9]/g, "");
+    if (!digits) return;
+    const parsed = Math.min(max, Math.max(min, Number(digits)));
+    if (Number.isFinite(parsed)) setter(parsed);
+  };
+
+  const handleSolPriceInput = (e) => {
+    const raw = e.target.value;
+    setSolPriceInput(raw);
+    const cleaned = raw.replace(/[^0-9.]/g, "");
+    if (!cleaned) return;
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed) && parsed >= 0) setSolPriceUSD(Math.min(100_000, parsed));
+  };
 
   const copyChart = async () => {
     const svg = chartRef.current;
@@ -93,99 +143,151 @@ export const VRFCostSimulator = () => {
     }
   };
 
+  const buttonStyle = (active) => ({
+    padding: "0.35rem 0.7rem",
+    fontSize: "13px",
+    borderRadius: "6px",
+    border: active ? "1px solid #2545F6" : "1px solid #888",
+    backgroundColor: active ? "#2545F6" : "transparent",
+    color: active ? "#fff" : "inherit",
+    cursor: "pointer",
+    fontWeight: active ? 600 : 400,
+  });
+
+  const inputStyle = {
+    display: "block",
+    boxSizing: "border-box",
+    width: "100%",
+    marginTop: "0.35rem",
+    padding: "0.35rem 0.5rem",
+    border: "1px solid #888",
+    borderRadius: "4px",
+    backgroundColor: "transparent",
+    color: "inherit",
+    fontSize: "14px",
+  };
 
   return (
     <div style={{ width: "100%" }}>
-
-            {/* Toggle switch */}
-      <div style={{ marginBottom: "1rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-        <span style={{ fontSize: "14px" }}>Solana</span>
-        <label style={{
-          position: "relative",
-          display: "inline-block",
-          width: "36px",
-          height: "20px",
-          marginBottom: 0, 
-          verticalAlign: "middle"
-        }}>
-          <input 
-            type="checkbox" 
-            checked={isER} 
-            onChange={() => setIsER(!isER)}
-            style={{ opacity: 0, width: 0, height: 0 }}
-          />
-          {/* Track */}
-          <span style={{
-            position: "absolute",
-            cursor: "pointer",
-            top: 0, left: 0, right: 0, bottom: 0,
-            backgroundColor: isER ? "#2545f6" : "#2545f6",
-            transition: ".4s",
-            borderRadius: "24px",
-          }} />
-
-          {/* Knob */}
-          <span style={{
-            position: "absolute",
-            height: "18px",
-            width: "18px",
-            left: isER ? "calc(100% - 19px)" : "1px",
-            top: 1,
-            bottom: "3px",
-            backgroundColor: "white",
-            transition: ".4s",
-            borderRadius: "50%",
-          }} />
-        </label>
-        <span style={{ fontSize: "14px" }}>With ER</span>
+      {/* Tier and period selectors */}
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", marginBottom: "1rem" }}>
+        <div role="group" aria-label="VRF tier" style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+          {Object.entries(tiers).map(([key, item]) => (
+            <button key={key} type="button" onClick={() => setTier(key)} style={buttonStyle(tier === key)}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <div role="group" aria-label="Simulation period" style={{ display: "flex", gap: "0.4rem" }}>
+          <button type="button" onClick={() => setPeriodDays(30)} style={buttonStyle(periodDays === 30)}>
+            30 days
+          </button>
+          <button type="button" onClick={() => setPeriodDays(365)} style={buttonStyle(periodDays === 365)}>
+            1 year
+          </button>
+        </div>
       </div>
 
-      {/* Sliders */}
-      <div style={
-        {   
-          display: "flex", 
-          flexDirection: "column", 
-          gap: "1rem", 
-          marginTop: "1rem",    // space above
-          marginBottom: "1rem" }
-      }>
-        {/* Transaction slider */}
+      {/* Request rate slider + input */}
+      <div style={{ marginBottom: "0.75rem" }}>
+        <label style={{ display: "block", fontSize: "14px" }}>
+          VRF requests per minute
+          <span style={{ display: "flex", alignItems: "center", gap: "1rem", marginTop: "0.35rem" }}>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={vrfpmInput}
+              onChange={handleIntInput(setVrfpm, setVrfpmInput, 1, 1000)}
+              onBlur={() => setVrfpmInput(formatCount(vrfpm))}
+              style={{ ...inputStyle, width: "7rem", flex: "0 0 7rem", marginTop: 0 }}
+            />
+            <input
+              type="range"
+              min="1"
+              max="100"
+              step="1"
+              value={Math.min(vrfpm, 100)}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setVrfpm(next);
+                setVrfpmInput(formatCount(next));
+              }}
+              aria-label="Adjust VRF requests per minute"
+              style={{ width: "100%", margin: 0 }}
+            />
+          </span>
+        </label>
+      </div>
+
+      {/* SOL price and optional ER session/commit inputs */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
         <label style={{ fontSize: "14px" }}>
-          VRF request(s) per minute: {vrfpm.toLocaleString()}
+          Assumed SOL price (USD)
           <input
-            type="range"
-            min="1"
-            max="100"
-            step="1"
-            value={vrfpm}
-            onChange={(e) => setVrf(Number(e.target.value))}
-            style={{ width: "100%" }}
+            type="text"
+            inputMode="decimal"
+            value={solPriceInput}
+            onChange={handleSolPriceInput}
+            onBlur={() => setSolPriceInput(String(solPriceUSD))}
+            style={inputStyle}
           />
         </label>
+        {isER && (
+          <>
+            <label style={{ fontSize: "14px" }}>
+              ER delegation sessions ({periodLabel})
+              <input
+                type="text"
+                inputMode="numeric"
+                value={delegationInput}
+                onChange={handleIntInput(setDelegationCount, setDelegationInput, 0, 1_000_000)}
+                onBlur={() => setDelegationInput(formatCount(delegationCount))}
+                style={inputStyle}
+              />
+            </label>
+            <label style={{ fontSize: "14px" }}>
+              Paid commits ({periodLabel})
+              <input
+                type="text"
+                inputMode="numeric"
+                value={paidCommitInput}
+                onChange={handleIntInput(setPaidCommitCount, setPaidCommitInput, 0, 10_000_000)}
+                onBlur={() => setPaidCommitInput(formatCount(paidCommitCount))}
+                style={inputStyle}
+              />
+            </label>
+          </>
+        )}
       </div>
 
-      {/* Total counts & cost */}
-      <div style={{ marginTop: "1rem", lineHeight: 1.5, fontSize: "14px" }}>
-        <p>
-          <strong>{(totalRequests / 1_000_000).toLocaleString(undefined, {
-              minimumFractionDigits: 0,
-              maximumFractionDigits: 2
-            })}M randomness provisions</strong> per year{isER ? ", plus one ER delegation session" : ""}.
-            </p>
+      {/* Summary */}
+      <div style={{ marginTop: "0.75rem", lineHeight: 1.5, fontSize: "14px" }}>
+        <p style={{ margin: "0 0 0.5rem" }}>
+          <strong>{formatCount(totalRequests)} requests</strong> per {periodLabel} ({formatCount(vrfpm)}/min × 1,440 min/day × {periodDays} days).
+        </p>
 
-          <p style={{ marginTop: "0.5rem" }}>
-            {" "}You <span style={{ fontWeight: "bold", color: "#fff" }}>save</span>{" "}
-            <span style={{ fontWeight: "bold", color: "#fff" }}>{formatCost(alternativeVrfCost - magicblockVrfCost)}</span>{" "}
-            <span style={{ color: "#666" }}>per year{magicblockVrfCost > 0 ? ", or" : ""}</span>
+        {alternativeVrfCost > magicblockVrfCost ? (
+          <p style={{ margin: "0 0 0.75rem" }}>
+            You <strong>save {formatCost(alternativeVrfCost - magicblockVrfCost)}</strong> per {periodLabel}
             {magicblockVrfCost > 0 ? (
-              <> <span style={{ fontWeight: "bold", color: "#fff" }}>{(alternativeVrfCost / magicblockVrfCost).toLocaleString(undefined, { maximumFractionDigits: 2 })}× cheaper</span></>
+              <> ({(alternativeVrfCost / magicblockVrfCost).toLocaleString(undefined, { maximumFractionDigits: 2 })}× cheaper)</>
             ) : (
-              <span> because MagicBlock VRF with ER has no request fee</span>
+              <> because MagicBlock VRF inside an ER has no request fee</>
             )}
             .
           </p>
+        ) : alternativeVrfCost < magicblockVrfCost ? (
+          <p style={{ margin: "0 0 0.75rem" }}>
+            MagicBlock VRF is estimated to cost <strong>{formatCost(magicblockVrfCost - alternativeVrfCost)} more</strong> per {periodLabel} for this workload.
+          </p>
+        ) : (
+          <p style={{ margin: "0 0 0.75rem" }}>
+            The estimated costs are equal for this workload.
+          </p>
+        )}
       </div>
 
+      {/* Bar chart */}
       <div ref={chartContainerRef} style={{ width: "100%", margin: 0, position: "relative" }}>
         <button
           type="button"
@@ -206,7 +308,7 @@ export const VRFCostSimulator = () => {
           preserveAspectRatio="xMidYMid meet"
           style={{ height: "auto", overflow: "visible", fontFamily: "'IBM Plex Mono', monospace" }}
           role="img"
-          aria-label="Annual cost comparison between other VRFs and MagicBlock VRF"
+          aria-label={`Cost comparison over ${periodLabel} between other VRFs and ${selectedTier.shortLabel}`}
         >
           <rect x={otherVrfBarCenter - barWidth / 2} y={plotBottom - otherVrfBarHeight} width={barWidth} height={otherVrfBarHeight} rx="4" fill="#59e09d" />
           <text x={otherVrfBarCenter} y={plotBottom - otherVrfBarHeight - 10} textAnchor="middle" fontSize="16" fill="#168a55" fontWeight="700">{formatCost(alternativeVrfCost)}</text>
@@ -214,14 +316,40 @@ export const VRFCostSimulator = () => {
 
           <rect x={magicblockBarCenter - barWidth / 2} y={plotBottom - magicblockBarHeight} width={barWidth} height={magicblockBarHeight} rx="4" fill="#2545F6" />
           <text x={magicblockBarCenter} y={plotBottom - magicblockBarHeight - 10} textAnchor="middle" fontSize="16" fill="#2545F6" fontWeight="700">{formatCost(magicblockVrfCost)}</text>
-          <text x={magicblockBarCenter} y={plotBottom + 28} textAnchor="middle" fontSize="13" fill="#2545F6">MagicBlock VRF</text>
+          <text x={magicblockBarCenter} y={plotBottom + 28} textAnchor="middle" fontSize="13" fill="#2545F6">{selectedTier.shortLabel}</text>
         </svg>
       </div>
 
-      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "1rem" }}>
-        <span style={{ fontSize: "12px" }}>Price: {solPriceUSD} USD/SOL</span>
-      </div>
+      <p style={{ width: "100%", margin: "0.25rem 0 0.75rem", textAlign: "right", fontSize: "12px", opacity: 0.75 }}>
+        Assumed SOL price: ${solPriceUSD.toLocaleString()} USD/SOL · {periodDays}-day total
+      </p>
 
+      {/* Formula breakdown */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", marginTop: "0.75rem", marginBottom: "1rem", fontSize: "13px", lineHeight: 1.5 }}>
+        <div style={{ flex: "1 1 220px", padding: "0.75rem", border: "1px solid #ddd", borderRadius: "6px" }}>
+          <strong>Other VRFs ({periodLabel})</strong>
+          <div>{formatCount(totalRequests)} requests × {formatSOL(alternativeVrfFeePerTx)} ({formatUnitCost(alternativePerRequestUSD)}/req)</div>
+          <div><strong>Total: {formatSOL(alternativeVrfCostSOL)} → {formatCost(alternativeVrfCost)}</strong></div>
+        </div>
+        <div style={{ flex: "1 1 220px", padding: "0.75rem", border: "1px solid #ddd", borderRadius: "6px" }}>
+          <strong>{selectedTier.shortLabel} ({periodLabel})</strong>
+          {isER ? (
+            <>
+              <div>{formatCount(totalRequests)} VRF requests × 0 SOL (free)</div>
+              <div>{formatCount(delegationCount)} delegation sessions × {formatSOL(erFeePerSession)} = {formatSOL(delegationCostSOL)}</div>
+              <div>{formatCount(paidCommitCount)} paid commits × {formatSOL(erFeePerCommit)} = {formatSOL(commitCostSOL)}</div>
+            </>
+          ) : (
+            <div>{formatCount(totalRequests)} requests × {formatSOL(selectedTier.feePerTx)} ({formatUnitCost(magicblockPerRequestUSD)}/req)</div>
+          )}
+          <div><strong>Total: {formatSOL(magicblockVrfCostSOL)} → {formatCost(magicblockVrfCost)}</strong></div>
+          {!isER && (
+            <div style={{ marginTop: "0.25rem", fontSize: "12px", opacity: 0.75 }}>
+              Excludes Solana base and priority transaction fees to submit the request.
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 };
