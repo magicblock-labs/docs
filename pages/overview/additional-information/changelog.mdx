@@ -11,10 +11,11 @@ rss: true
     publish twice on the same day, use e.g. "2026-12-02 (2)".
   - `id` is the URL anchor (docs.magicblock.gg/...changelog#<id>). Keep it
     unique, lowercase, and URL-safe.
-  - `description` is the one-line headline. It is also the first line of the
-    Telegram post in the Builders Group.
+  - `description` is the one-line headline shown on the page and in RSS.
   - Only public information goes here. Merging to main publishes the entry to
-    the docs, to RSS, and (via Merlin) to the Builders Group on Telegram.
+    the docs and RSS. Breaking release announcements on Telegram are sent by
+    GitHub Actions from each package repository when a release includes a
+    `## Breaking Changes` section.
   - Write links as full public URLs or docs paths, never links to private repos.
 */}
 
@@ -34,5 +35,5 @@ rss: true
   New features, guides, and improvements now get announced here.
 
   - Subscribe via the RSS feed (the RSS button at the top of this page)
-  - New entries are also posted in the Builders Group on Telegram
+  - Breaking releases are announced on Telegram automatically from GitHub Releases
 </Update>
