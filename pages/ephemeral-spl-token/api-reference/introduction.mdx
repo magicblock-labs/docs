@@ -91,7 +91,13 @@ Endpoints that read private data inside the Private Ephemeral Rollup require a b
 3. `POST /v1/spl/login` with `{ pubkey, challenge, signature, cluster: "mainnet-private" }` returns a `token`
 4. Pass `Authorization: Bearer <token>` on `/v1/spl/private-balance` (required) and on `/v1/spl/transfer` requests that need to connect to the Private Ephemeral Rollup (optional), with the same `cluster`
 
-Use `devnet-private` on devnet. Only `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup. Without one of them the challenge is a mock (it starts with `MOCK:`), and private transfers run on the public Ephemeral Rollup.
+Use `devnet-private` on devnet. Always set the cluster on `challenge` and `login`: without a `-private` cluster the challenge is a mock (it starts with `MOCK:`).
+
+## Cluster Routing
+
+Set `cluster` to choose where a request runs: `mainnet` or `devnet` for the public Ephemeral Rollup, `mainnet-private` or `devnet-private` for the Private Ephemeral Rollup.
+
+If you leave it out, the API checks where the wallet's balance already is, on the public or the private mainnet rollup, and runs the request there. A wallet with no balance yet gets `mainnet`. Always set `cluster` on devnet and whenever a request must stay private.
 
 ## Response Format
 
@@ -116,4 +122,4 @@ The expected client flow is:
 2. Decode `transactionBase64`
 3. Optionally adjust the transaction if the client needs to
 4. Sign with the required wallet(s)
-5. Send to the RPC indicated by `sendTo` (`"base"` or `"ephemeral"`)
+5. Send to the RPC indicated by `sendTo` (`"base"` or `"ephemeral"`), using `sendRpcEndpoint` when the response includes one

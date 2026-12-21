@@ -18,6 +18,16 @@ rss: true
   - Write links as full public URLs or docs paths, never links to private repos.
 */}
 
+<Update label="2026-12-21" id="private-payments-api-cluster-routing" description="Private Payments API: requests without a cluster now follow the rollup that holds the balance" tags={["API", "Private Payments"]}>
+  <Warning>
+    **Leaving out `cluster` no longer always means `mainnet`.** The [Ephemeral SPL Token API](/pages/ephemeral-spl-token/api-reference/introduction#cluster-routing) now checks where the wallet's balance already is, on the public or the private mainnet rollup, and runs the request there. A wallet with no balance yet still gets `mainnet`. To choose the rollup yourself, pass `cluster`.
+  </Warning>
+
+  - Login is unchanged: the API does not pick the cluster for `challenge` and `login`, so keep passing `mainnet-private` or `devnet-private` on both
+  - `POST /v1/transaction/send` without `cluster` sends an ephemeral transaction to the rollup it was built for
+  - Gasless transfers no longer accept a custom cluster URL, and no request may use the sponsor's address as an account (`INVALID_SPONSOR_ACCOUNT`)
+</Update>
+
 <Update label="2026-12-02 (2)" id="sdk-0-18-1-hydra-cranks" description="SDK 0.18.1: Hydra crank caller verification; Magic Program cranks deprecated, support ends 30 May 2027" tags={["SDK", "Cranks"]}>
   `ephemeral-rollups-sdk` `0.18.1` (and `ephemeral-rollups-pinocchio`) adds built-in caller verification for Hydra cranks and deprecates legacy Magic Program cranks.
 

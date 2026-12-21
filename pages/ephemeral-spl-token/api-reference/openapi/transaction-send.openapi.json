@@ -24,7 +24,7 @@
     "/v1/transaction/send": {
       "post": {
         "summary": "Send Transaction",
-        "description": "Submit a signed, serialized transaction. Use the `sendTo` value returned by a build endpoint (deposit / transfer / withdraw / stealth-pool) to route the transaction to the base layer or the ephemeral RPC. Accepts an optional `Authorization: Bearer <token>` header for ephemeral submissions that require it.",
+        "description": "Submit a signed, serialized transaction. Use the `sendTo` value returned by a build endpoint (deposit / transfer / withdraw / stealth-pool) to route the transaction to the base layer or the ephemeral RPC. An ephemeral transaction sent without `cluster` and `sendRpcEndpoint` goes to the rollup it was built for. Accepts an optional `Authorization: Bearer <token>` header for ephemeral submissions that require it.",
         "security": [{ "bearerAuth": [] }, {}],
         "requestBody": {
           "required": true,
@@ -123,7 +123,8 @@
             }
           },
           "400": { "description": "Send error" },
-          "422": { "description": "Validation error" }
+          "422": { "description": "Validation error" },
+          "502": { "description": "RPC error, or an ephemeral transaction sent without `cluster` that the API cannot match to a rollup" }
         }
       }
     }

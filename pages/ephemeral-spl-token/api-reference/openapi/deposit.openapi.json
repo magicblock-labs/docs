@@ -15,7 +15,7 @@
     "/v1/spl/deposit": {
       "post": {
         "summary": "Deposit SPL Tokens",
-        "description": "Wraps the SDK `delegateSpl(...)` flow. The API generates `shuttleId` server-side and pins `escrowIndex` to `0`.",
+        "description": "Wraps the SDK `delegateSpl(...)` flow. The API generates `shuttleId` server-side and pins `escrowIndex` to `0`. Accepts an optional `Authorization: Bearer <token>` header, used only to find a balance held by the Private Ephemeral Rollup.",
         "requestBody": {
           "required": true,
           "content": {
@@ -33,7 +33,7 @@
                       { "type": "string", "format": "uri" }
                     ],
                     "example": "mainnet",
-                    "description": "Optional, defaults to `mainnet`. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth and bearer-token-gated reads. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC."
+                    "description": "Optional. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth. When omitted, the request runs on the mainnet rollup, public or private, where the wallet's balance already is, or on `mainnet` when it has none. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC."
                   },
                   "mint": {
                     "type": "string",
@@ -59,7 +59,7 @@
                   "gasless": {
                     "type": "boolean",
                     "example": true,
-                    "description": "Optional. Defaults to false. Uses the configured sponsor as payer and charges 0.2 USDC/USDT from the owner's existing base-chain ATA, in addition to amount. Requires an existing sponsor ATA, an on-curve owner, mainnet USDC/USDT or devnet USDC (including private clusters), and amount of at least 0.5 tokens. Custom clusters are unsupported. The returned transaction includes the sponsor signature; the owner must still sign."
+                    "description": "Optional. Defaults to false. Uses the configured sponsor as payer and charges 0.2 USDC/USDT from the owner's existing base-chain ATA, in addition to amount. Requires an existing sponsor ATA, an on-curve owner distinct from the sponsor, mainnet USDC/USDT or devnet USDC (including private clusters), and amount of at least 0.5 tokens. Custom clusters are unsupported. The returned transaction includes the sponsor signature; the owner must still sign."
                   }
                 },
                 "required": ["owner", "amount"],
@@ -91,7 +91,9 @@
                     "lastValidBlockHeight": { "type": "integer" },
                     "instructionCount": { "type": "integer", "minimum": 0 },
                     "requiredSigners": { "type": "array", "items": { "type": "string" } },
-                    "validator": { "type": "string" }
+                    "validator": { "type": "string" },
+                    "sendRpcEndpoint": { "type": "string", "format": "uri", "description": "Ephemeral RPC to submit to. Present when `sendTo` is `ephemeral`." },
+                    "fees": { "type": "object", "description": "Operation fees in base units, excluding network fees and rent.", "properties": { "lamports": { "type": "string" }, "tokens": { "type": "string" } }, "required": ["lamports", "tokens"] }
                   },
                   "required": ["kind", "version", "transactionBase64", "sendTo", "recentBlockhash", "lastValidBlockHeight", "instructionCount", "requiredSigners"]
                 },
@@ -109,8 +111,9 @@
               }
             }
           },
-          "400": { "description": "Build error" },
-          "422": { "description": "Validation error" }
+          "400": { "description": "Build error, including `INVALID_SPONSOR_ACCOUNT`" },
+          "422": { "description": "Validation error" },
+          "503": { "description": "Sponsor unavailable" }
         }
       }
     }

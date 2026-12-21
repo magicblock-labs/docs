@@ -122,7 +122,7 @@
                   "maxDelayMs": {
                     "type": "string",
                     "pattern": "^\\d+$",
-                    "description": "Latest (ms) the queued transfer may settle. Required when `visibility = \"private\"`. Must be `>= minDelayMs` and `<= 600000` (10 minutes).",
+                    "description": "Latest (ms) the queued transfer may settle. Required when `visibility = \"private\"`. Must be `>= minDelayMs` and `<= 2678400000` (31 days).",
                     "example": "60000"
                   },
                   "split": {
@@ -236,7 +236,7 @@
               }
             }
           },
-          "400": { "description": "Invalid request (missing or conflicting private-transfer fields)" },
+          "400": { "description": "Invalid request (missing or conflicting private-transfer fields), or `INVALID_SPONSOR_ACCOUNT`" },
           "500": { "description": "Configuration error (e.g. missing `METIS_SWAP_API_URL`)" },
           "502": { "description": "Upstream error" }
         }

@@ -24,7 +24,7 @@
     "/v1/spl/private-balance": {
       "get": {
         "summary": "Private Balance",
-        "description": "Reads the owner's associated token account on the ephemeral RPC. Requires an `Authorization: Bearer <token>` header obtained from `/v1/spl/login`.",
+        "description": "Reads the owner's associated token account on the ephemeral RPC. Returns `0` when the eATA is undelegated and an error when it is delegated to another validator. Requires an `Authorization: Bearer <token>` header obtained from `/v1/spl/login`.",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           {
@@ -51,7 +51,7 @@
             "name": "cluster",
             "in": "query",
             "required": false,
-            "description": "Optional, defaults to `mainnet`. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth and bearer-token-gated reads. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC.",
+            "description": "Optional. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth. When omitted, the request runs on the mainnet rollup, public or private, where the wallet's balance already is, or on `mainnet` when it has none. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC.",
             "schema": {
               "anyOf": [
                 { "type": "string", "enum": ["mainnet", "devnet", "mainnet-private", "devnet-private"] },
@@ -73,7 +73,14 @@
                     "mint": { "type": "string" },
                     "ata": { "type": "string" },
                     "location": { "type": "string", "enum": ["base", "ephemeral"] },
-                    "balance": { "type": "string", "description": "Base-unit balance as a string." }
+                    "balance": { "type": "string", "description": "Base-unit balance as a string." },
+                    "delegation": {
+                      "description": "Delegation state of the owner's eATA for this mint.",
+                      "oneOf": [
+                        { "type": "object", "properties": { "status": { "type": "string", "enum": ["delegated"] }, "validator": { "type": "string" }, "endpoint": { "type": "string", "format": "uri" } }, "required": ["status", "validator"] },
+                        { "type": "object", "properties": { "status": { "type": "string", "enum": ["undelegated"] } }, "required": ["status"] }
+                      ]
+                    }
                   },
                   "required": ["address", "mint", "ata", "location", "balance"]
                 },
@@ -82,12 +89,14 @@
                   "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
                   "ata": "3rXKwQ1kpjBd5tdcco32qsvqUh1BnZjcYnS5kYrP7AYE",
                   "location": "ephemeral",
-                  "balance": "1000000"
+                  "balance": "1000000",
+                  "delegation": { "status": "delegated", "validator": "MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57" }
                 }
               }
             }
           },
           "400": { "description": "Missing auth token (`MISSING_AUTH_TOKEN`) or other query error" },
+          "403": { "description": "Token identity mismatch (`TOKEN_IDENTITY_MISMATCH`)" },
           "422": { "description": "Validation error" }
         }
       }

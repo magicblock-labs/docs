@@ -49,7 +49,7 @@
                       { "type": "string", "format": "uri" }
                     ],
                     "example": "mainnet",
-                    "description": "Optional, defaults to `mainnet`. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth and bearer-token-gated reads. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC."
+                    "description": "Optional. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth. When omitted, the request runs on the mainnet rollup, public or private, where the wallet's balance already is, or on `mainnet` when it has none. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC."
                   },
                   "mint": {
                     "type": "string",
@@ -65,7 +65,7 @@
                   "visibility": {
                     "type": "string",
                     "enum": ["public", "private"],
-                    "description": "Optional. Defaults to `private`. Use `public` for a transparent SPL transfer or `private` for a private transfer. A private transfer runs on the TEE-backed Private Ephemeral Rollup only with `cluster: mainnet-private` or `devnet-private`; with `mainnet` or `devnet` it runs on the public ephemeral rollup."
+                    "description": "Optional. Defaults to `private`. Use `public` for a transparent SPL transfer or `private` for a private transfer. A private transfer runs on the TEE-backed Private Ephemeral Rollup only with `cluster: mainnet-private` or `devnet-private`; with `mainnet` or `devnet` it runs on the public ephemeral rollup. With `cluster` omitted it runs wherever the balance already is."
                   },
                   "fromBalance": {
                     "type": "string",
@@ -116,7 +116,7 @@
                     "type": "string",
                     "pattern": "^\\d+$",
                     "example": "0",
-                    "description": "Optional. Private transfer only. Defaults to `0` when omitted, or to `minDelayMs` when only `minDelayMs` is set. Must be >= `minDelayMs`."
+                    "description": "Optional. Private transfer only. Defaults to `0` when omitted, or to `minDelayMs` when only `minDelayMs` is set. Must be >= `minDelayMs` and <= `2678400000` (31 days)."
                   },
                   "clientRefId": {
                     "type": "string",
@@ -134,7 +134,7 @@
                   "gasless": {
                     "type": "boolean",
                     "example": true,
-                    "description": "Optional. When `true`, the API uses the configured sponsor as transaction fee payer and prepends a relay-fee token transfer to the sponsor ATA."
+                    "description": "Optional. When `true`, the API uses the configured sponsor as transaction fee payer and prepends a 0.2 USDC/USDT relay-fee token transfer to the sponsor ATA. Requires a sender distinct from the sponsor, mainnet USDC/USDT or devnet USDC, and at least 0.5 USDC/USDT. Custom clusters are unsupported."
                   },
                   "legacy": {
                     "type": "boolean",
@@ -183,6 +183,7 @@
                     "instructionCount": { "type": "integer", "minimum": 0 },
                     "requiredSigners": { "type": "array", "items": { "type": "string" } },
                     "validator": { "type": "string" },
+                    "sendRpcEndpoint": { "type": "string", "format": "uri", "description": "Ephemeral RPC to submit to. Present when `sendTo` is `ephemeral`." },
                     "fees": {
                       "type": "object",
                       "description": "Fees applied to the transfer, in base units.",
@@ -198,7 +199,8 @@
               }
             }
           },
-          "400": { "description": "Build error or unsupported transfer route (`UNSUPPORTED_TRANSFER_ROUTE`)" },
+          "400": { "description": "Build error, unsupported transfer route (`UNSUPPORTED_TRANSFER_ROUTE`), rejected gasless request (`INVALID_GASLESS_TRANSFER_*`), or `INVALID_SPONSOR_ACCOUNT`" },
+          "403": { "description": "Token identity mismatch (`TOKEN_IDENTITY_MISMATCH`)" },
           "422": { "description": "Validation error" }
         }
       }

@@ -31,7 +31,7 @@
             "name": "cluster",
             "in": "query",
             "required": false,
-            "description": "Optional, defaults to `mainnet`. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth and bearer-token-gated reads. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC.",
+            "description": "Optional. `mainnet` and `devnet` route to the public ephemeral RPC for that network; `mainnet-private` and `devnet-private` route to the TEE-backed Private Ephemeral Rollup and are required for auth. When omitted, `mainnet` is used and the challenge is a mock. A custom http(s) RPC URL overrides only the base RPC while keeping the configured ephemeral RPC.",
             "schema": {
               "anyOf": [
                 { "type": "string", "enum": ["mainnet", "devnet", "mainnet-private", "devnet-private"] },
