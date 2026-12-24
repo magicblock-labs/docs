@@ -175,13 +175,12 @@ Build your program and upgrade it with delegation hooks with MagicBlock's Delega
   </Tab>
 
   <Tab title="3. Deploy">
-    Now you’re program is upgraded and ready! Fund your deployer wallet, then build and deploy to the
-    desired cluster:
+    Fund your deployer wallet on the cluster configured in Anchor. For Devnet,
+    use the [Solana Faucet](https://faucet.solana.com/) or another
+    [funding option in the Solana Cookbook](https://solana.com/developers/cookbook/development/airdrops-and-faucets).
+    The public Devnet RPC no longer supports `solana airdrop`, even if the CLI reports a rate limit.
 
     ```bash
-    # Devnet: airdrop SOL to your configured keypair before deploying
-    solana airdrop 2 --url https://api.devnet.solana.com
-
     anchor build && anchor deploy
     ```
 
